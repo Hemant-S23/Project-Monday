@@ -8241,6 +8241,13 @@ html, body {
     left: auto !important;
   }
 
+  #view_terminal #tv_chart_container {
+    height: 100% !important;
+    min-height: 0 !important;
+    flex: 1 1 auto !important;
+    width: 100% !important;
+  }
+
   .saas-mobile-bottom-bar {
     display: flex !important;
     position: fixed !important;

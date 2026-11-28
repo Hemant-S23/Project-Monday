@@ -8075,7 +8075,7 @@ html, body {
     right: 8px !important;
     width: auto !important;
     max-width: calc(100vw - 16px) !important;
-    z-index: 2500 !important;
+    z-index: 20000 !important;
     background: rgba(10, 16, 30, 0.98) !important;
     backdrop-filter: blur(28px) saturate(180%) !important;
     -webkit-backdrop-filter: blur(28px) saturate(180%) !important;
@@ -9028,7 +9028,7 @@ html, body {
     right: 8px !important;
     width: auto !important;
     max-width: calc(100vw - 16px) !important;
-    z-index: 2500 !important;
+    z-index: 20000 !important;
     background: rgba(10, 16, 30, 0.98) !important;
     backdrop-filter: blur(28px) saturate(180%) !important;
     -webkit-backdrop-filter: blur(28px) saturate(180%) !important;

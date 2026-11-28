@@ -9121,3 +9121,211 @@ html, body {
   max-width: 480px;
   line-height: 1.5;
 }
+
+/* ==========================================================================
+   ALPHA RADAR SIGNALS — MOBILE & TABLET RESPONSIVE ENGINE
+   ========================================================================== */
+@media (max-width: 900px) {
+  #view_signals .signals-page-container {
+    min-height: min-content !important;
+    height: auto !important;
+    flex-shrink: 0 !important;
+    padding: 14px 12px 92px 12px !important;
+    gap: 14px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    overflow-x: hidden !important;
+  }
+
+  #view_signals .positions-header-banner,
+  #view_signals .signals-metrics-strip,
+  #view_signals .signals-filter-bar,
+  #view_signals .signals-cards-grid {
+    flex-shrink: 0 !important;
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+
+  #view_signals .signals-header-banner {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 12px !important;
+    padding: 16px 14px !important;
+    border-radius: 16px !important;
+  }
+
+  #view_signals .positions-banner-title-group {
+    gap: 12px !important;
+  }
+
+  #view_signals .positions-banner-icon {
+    width: 40px !important;
+    height: 40px !important;
+    border-radius: 11px !important;
+    font-size: 1.2rem !important;
+    flex-shrink: 0 !important;
+  }
+
+  #view_signals .positions-banner-title {
+    font-size: 1.12rem !important;
+    line-height: 1.25 !important;
+  }
+
+  #view_signals .signals-header-actions {
+    width: 100% !important;
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+  }
+
+  #view_signals .signals-header-actions .copilot-status-badge {
+    width: 100% !important;
+    justify-content: center !important;
+    padding: 6px 10px !important;
+  }
+
+  #signals_scan_all_btn,
+  #signals_clear_btn {
+    flex: 1 1 0 !important;
+    justify-content: center !important;
+    padding: 8px 10px !important;
+    font-size: 0.74rem !important;
+    white-space: nowrap !important;
+  }
+
+  #view_signals .signals-metrics-strip {
+    margin-bottom: 0 !important;
+  }
+
+  #view_signals .signals-filter-bar {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 10px !important;
+    margin-bottom: 0 !important;
+  }
+
+  #view_signals .signals-status-filters {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    scrollbar-width: none !important;
+    gap: 6px !important;
+    padding-bottom: 2px !important;
+    width: 100% !important;
+  }
+
+  #view_signals .signals-status-filters::-webkit-scrollbar {
+    display: none !important;
+  }
+
+  #view_signals .signals-status-filters .passbook-filter-chip {
+    flex: 0 0 auto !important;
+    white-space: nowrap !important;
+    width: auto !important;
+  }
+
+  #view_signals .signals-asset-filter-tray {
+    width: 100% !important;
+    padding: 2px 0 !important;
+  }
+}
+
+@media (max-width: 768px) {
+  #view_signals .signals-cards-grid {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+  }
+}
+
+@media (max-width: 640px) {
+  #view_signals .signals-metrics-strip .audit-stat-box {
+    min-width: 0 !important;
+  }
+
+  #view_signals .signals-metrics-strip .audit-label {
+    font-size: 0.62rem !important;
+    font-weight: 800 !important;
+    color: #94a3b8 !important;
+    letter-spacing: 0.04em !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 4px !important;
+    line-height: 1.25 !important;
+  }
+
+  #signals_stat_box_total > div:first-child {
+    flex-wrap: wrap !important;
+    gap: 4px !important;
+  }
+
+  #view_signals .signal-card {
+    padding: 14px 12px !important;
+    gap: 10px !important;
+    min-width: 0 !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+    border-radius: 14px !important;
+  }
+
+  #view_signals .signal-card-top {
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+  }
+
+  #view_signals .signal-asset-title {
+    font-size: 0.88rem !important;
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+  }
+
+  #view_signals .signal-timing-bar {
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+    font-size: 0.68rem !important;
+  }
+
+  #view_signals .signal-levels-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 6px !important;
+  }
+
+  #view_signals .signal-level-box {
+    padding: 7px 6px !important;
+    min-width: 0 !important;
+  }
+
+  #view_signals .signal-level-label {
+    font-size: 0.56rem !important;
+    letter-spacing: 0.02em !important;
+  }
+
+  #view_signals .signal-level-val {
+    font-size: 0.74rem !important;
+    word-break: break-all !important;
+  }
+
+  #view_signals .signal-rationale-item {
+    align-items: flex-start !important;
+    font-size: 0.68rem !important;
+    line-height: 1.35 !important;
+    word-break: break-word !important;
+  }
+
+  #view_signals .signal-rationale-item i {
+    margin-top: 2px !important;
+    flex-shrink: 0 !important;
+  }
+
+  #view_signals .signal-actions-row {
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+  }
+
+  #view_signals .signal-action-btn {
+    padding: 8px 8px !important;
+    font-size: 0.72rem !important;
+    white-space: nowrap !important;
+  }
+}

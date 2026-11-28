@@ -161,7 +161,7 @@ export class TerminalUI {
           if (e.target.closest('.search-star-btn')) return;
           const asset = item.dataset.asset;
           if (this.callbacks.onAssetChange) this.callbacks.onAssetChange(asset);
-          if (searchContainer) searchContainer.classList.remove('open');
+          if (searchContainer) searchContainer.classList.remove('open', 'mobile-active');
           if (searchInput) searchInput.value = '';
           if (searchClearBtn) searchClearBtn.style.display = 'none';
           this.setActiveWatchlistAsset(asset);
@@ -204,13 +204,21 @@ export class TerminalUI {
     }
 
     if (searchClearBtn && searchInput) {
-      searchClearBtn.addEventListener('click', () => {
+      searchClearBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!searchInput.value.trim() && searchContainer && searchContainer.classList.contains('mobile-active')) {
+          searchContainer.classList.remove('open', 'mobile-active');
+          return;
+        }
         searchInput.value = '';
-        searchClearBtn.style.display = 'none';
+        if (!searchContainer || !searchContainer.classList.contains('mobile-active')) {
+          searchClearBtn.style.display = 'none';
+        }
         if (this.callbacks.onSearchCrypto) {
           const items = this.callbacks.onSearchCrypto('');
           renderSearchResults(items);
         }
+        searchInput.focus();
       });
     }
 
@@ -318,30 +326,53 @@ export class TerminalUI {
     if (drawerClose) drawerClose.addEventListener('click', closeMobileDrawer);
     if (drawerBackdrop) drawerBackdrop.addEventListener('click', closeMobileDrawer);
 
-    // Mobile Asset Pill: Tap to open Watchlist & Quick Search Hub
+    // Mobile Header Quick Search & Asset Pill Toggle
     const mobileAssetPill = document.getElementById('mobile_asset_pill');
-    if (mobileAssetPill) {
-      mobileAssetPill.addEventListener('click', () => {
-        const watchlistBtn = document.getElementById('watchlist_tray_btn');
-        if (watchlistBtn) watchlistBtn.click();
-      });
-    }
-
-    // Mobile Header Quick Search Button Toggle
     const mobileSearchBtn = document.getElementById('mobile_search_toggle_btn');
     const cryptoSearchContainer = document.getElementById('crypto_search_container');
     const cryptoSearchInput = document.getElementById('crypto_search_input');
+
+    const openMobileSearch = (forceOpen = false) => {
+      if (!cryptoSearchContainer) return;
+      const shouldOpen = forceOpen ? true : !cryptoSearchContainer.classList.contains('mobile-active');
+      if (shouldOpen) {
+        cryptoSearchContainer.classList.add('mobile-active', 'open');
+        if (this.callbacks.onSearchCrypto) {
+          const items = this.callbacks.onSearchCrypto(cryptoSearchInput ? cryptoSearchInput.value.trim() : '');
+          renderSearchResults(items);
+        }
+        if (cryptoSearchInput) {
+          setTimeout(() => cryptoSearchInput.focus(), 50);
+        }
+      } else {
+        cryptoSearchContainer.classList.remove('mobile-active', 'open');
+      }
+    };
+
+    if (mobileAssetPill) {
+      mobileAssetPill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (window.innerWidth <= 900) {
+          openMobileSearch(true);
+        } else {
+          const watchlistBtn = document.getElementById('watchlist_tray_btn');
+          if (watchlistBtn) watchlistBtn.click();
+        }
+      });
+    }
+
     if (mobileSearchBtn && cryptoSearchContainer) {
       mobileSearchBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const isActive = cryptoSearchContainer.classList.toggle('mobile-active');
-        if (isActive && cryptoSearchInput) {
-          setTimeout(() => cryptoSearchInput.focus(), 60);
-        }
+        openMobileSearch();
       });
       document.addEventListener('click', (e) => {
-        if (!cryptoSearchContainer.contains(e.target) && !mobileSearchBtn.contains(e.target)) {
-          cryptoSearchContainer.classList.remove('mobile-active');
+        if (
+          !cryptoSearchContainer.contains(e.target) &&
+          !mobileSearchBtn.contains(e.target) &&
+          (!mobileAssetPill || !mobileAssetPill.contains(e.target))
+        ) {
+          cryptoSearchContainer.classList.remove('mobile-active', 'open');
         }
       });
     }
@@ -370,10 +401,15 @@ export class TerminalUI {
     // Drawer Menu Navigation Actions
     const dOpenSearch = document.getElementById('d_open_search');
     if (dOpenSearch) {
-      dOpenSearch.addEventListener('click', () => {
+      dOpenSearch.addEventListener('click', (e) => {
+        e.stopPropagation();
         closeMobileDrawer();
-        const watchlistBtn = document.getElementById('watchlist_tray_btn');
-        if (watchlistBtn) watchlistBtn.click();
+        if (window.innerWidth <= 900) {
+          openMobileSearch(true);
+        } else {
+          const watchlistBtn = document.getElementById('watchlist_tray_btn');
+          if (watchlistBtn) watchlistBtn.click();
+        }
       });
     }
 

@@ -8053,7 +8053,85 @@ html, body {
   }
 
   .header-ticker-strip {
+    display: contents !important;
+  }
+
+  .header-ticker-strip .watchlist-hub,
+  .header-ticker-strip .live-ticker-box,
+  .header-ticker-strip .feed-badge {
     display: none !important;
+  }
+
+  #crypto_search_container:not(.mobile-active) {
+    display: none !important;
+  }
+
+  #crypto_search_container.mobile-active {
+    display: flex !important;
+    flex-direction: column !important;
+    position: fixed !important;
+    top: 8px !important;
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    max-width: calc(100vw - 16px) !important;
+    z-index: 2500 !important;
+    background: rgba(10, 16, 30, 0.98) !important;
+    backdrop-filter: blur(28px) saturate(180%) !important;
+    -webkit-backdrop-filter: blur(28px) saturate(180%) !important;
+    border: 1px solid rgba(56, 189, 248, 0.4) !important;
+    border-radius: 14px !important;
+    padding: 8px !important;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.85), 0 0 0 100vmax rgba(2, 6, 16, 0.72) !important;
+  }
+
+  #crypto_search_container.mobile-active .crypto-search-box {
+    width: 100% !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    background: rgba(255, 255, 255, 0.05) !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    border-radius: 10px !important;
+    padding: 8px 12px !important;
+  }
+
+  #crypto_search_container.mobile-active .crypto-search-input {
+    width: 100% !important;
+    flex: 1 1 auto !important;
+    font-size: 0.9rem !important;
+    color: #f8fafc !important;
+    background: transparent !important;
+  }
+
+  #crypto_search_container.mobile-active .search-clear-btn {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 26px !important;
+    height: 26px !important;
+    border-radius: 50% !important;
+    background: rgba(255, 255, 255, 0.08) !important;
+    color: #cbd5e1 !important;
+    flex-shrink: 0 !important;
+  }
+
+  #crypto_search_container.mobile-active .crypto-search-results {
+    display: block !important;
+    position: relative !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    width: 100% !important;
+    margin-top: 8px !important;
+    max-height: 60dvh !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    background: transparent !important;
+    border: none !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
+    box-shadow: none !important;
+    padding-top: 6px !important;
   }
 
   .header-actions .header-ledger-btn,
@@ -8928,7 +9006,85 @@ html, body {
   }
 
   .header-ticker-strip {
+    display: contents !important;
+  }
+
+  .header-ticker-strip .watchlist-hub,
+  .header-ticker-strip .live-ticker-box,
+  .header-ticker-strip .feed-badge {
     display: none !important;
+  }
+
+  #crypto_search_container:not(.mobile-active) {
+    display: none !important;
+  }
+
+  #crypto_search_container.mobile-active {
+    display: flex !important;
+    flex-direction: column !important;
+    position: fixed !important;
+    top: 8px !important;
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    max-width: calc(100vw - 16px) !important;
+    z-index: 2500 !important;
+    background: rgba(10, 16, 30, 0.98) !important;
+    backdrop-filter: blur(28px) saturate(180%) !important;
+    -webkit-backdrop-filter: blur(28px) saturate(180%) !important;
+    border: 1px solid rgba(56, 189, 248, 0.4) !important;
+    border-radius: 14px !important;
+    padding: 8px !important;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.85), 0 0 0 100vmax rgba(2, 6, 16, 0.72) !important;
+  }
+
+  #crypto_search_container.mobile-active .crypto-search-box {
+    width: 100% !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    background: rgba(255, 255, 255, 0.05) !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    border-radius: 10px !important;
+    padding: 8px 12px !important;
+  }
+
+  #crypto_search_container.mobile-active .crypto-search-input {
+    width: 100% !important;
+    flex: 1 1 auto !important;
+    font-size: 0.9rem !important;
+    color: #f8fafc !important;
+    background: transparent !important;
+  }
+
+  #crypto_search_container.mobile-active .search-clear-btn {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 26px !important;
+    height: 26px !important;
+    border-radius: 50% !important;
+    background: rgba(255, 255, 255, 0.08) !important;
+    color: #cbd5e1 !important;
+    flex-shrink: 0 !important;
+  }
+
+  #crypto_search_container.mobile-active .crypto-search-results {
+    display: block !important;
+    position: relative !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    width: 100% !important;
+    margin-top: 8px !important;
+    max-height: 60dvh !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    background: transparent !important;
+    border: none !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
+    box-shadow: none !important;
+    padding-top: 6px !important;
   }
 }
 

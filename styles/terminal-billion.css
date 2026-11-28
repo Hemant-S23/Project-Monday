@@ -8063,22 +8063,112 @@ html, body {
   }
 
   .terminal-header {
-    height: 52px !important;
-    min-height: 52px !important;
-    padding: 0 12px !important;
+    height: 50px !important;
+    min-height: 50px !important;
+    padding: 0 8px !important;
+    gap: 6px !important;
+  }
+
+  .mobile-top-brand {
+    gap: 6px !important;
+    min-width: 0 !important;
+    flex: 1 1 auto !important;
+    overflow: hidden !important;
+  }
+
+  .mobile-asset-pill {
+    padding: 4px 8px !important;
+    gap: 5px !important;
+    font-size: 0.72rem !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+    white-space: nowrap !important;
+  }
+
+  .header-actions {
+    gap: 6px !important;
+    flex-shrink: 0 !important;
+  }
+
+  .header-actions .account-pill {
+    padding: 4px 8px !important;
+  }
+
+  .header-actions .account-balance {
+    font-size: 0.78rem !important;
+  }
+
+  .mobile-search-toggle-btn {
+    width: 30px !important;
+    height: 30px !important;
+    flex-shrink: 0 !important;
   }
 
   .saas-app-container {
-    padding: 8px !important;
-    gap: 8px !important;
+    padding: 6px 6px 0 6px !important;
+    gap: 6px !important;
   }
 
-  /* Single-panel mobile view */
+  /* Inline Terminal Sub-View Switcher (Eliminates Double Bottom Bar Overlap) */
+  .terminal-wrapper {
+    gap: 6px !important;
+    height: 100% !important;
+    min-height: 0 !important;
+  }
+
+  #view_terminal .mobile-nav-tabs {
+    display: flex !important;
+    position: relative !important;
+    bottom: auto !important;
+    left: auto !important;
+    right: auto !important;
+    height: auto !important;
+    padding: 4px !important;
+    margin: 0 !important;
+    background: rgba(10, 16, 30, 0.9) !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-radius: 12px !important;
+    gap: 4px !important;
+    z-index: 10 !important;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35) !important;
+    flex-shrink: 0 !important;
+  }
+
+  #view_terminal .mobile-nav-tabs .mobile-tab-btn {
+    flex: 1 1 0 !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 5px !important;
+    padding: 7px 6px !important;
+    font-size: 0.74rem !important;
+    font-weight: 700 !important;
+    border-radius: 8px !important;
+    color: #94a3b8 !important;
+    white-space: nowrap !important;
+  }
+
+  #view_terminal .mobile-nav-tabs .mobile-tab-btn i {
+    font-size: 0.98rem !important;
+  }
+
+  #view_terminal .mobile-nav-tabs .mobile-tab-btn.active {
+    background: rgba(6, 182, 212, 0.16) !important;
+    color: #38bdf8 !important;
+    border: 1px solid rgba(6, 182, 212, 0.35) !important;
+    box-shadow: 0 0 12px rgba(6, 182, 212, 0.18) !important;
+  }
+
+  /* Single-panel mobile view — fits cleanly above bottom bar */
   .terminal-body {
     display: flex !important;
     flex-direction: column !important;
     gap: 0 !important;
     overflow: hidden !important;
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    height: 100% !important;
   }
 
   .terminal-panel:not(.active-mobile-panel) {
@@ -8087,8 +8177,68 @@ html, body {
 
   .terminal-panel.active-mobile-panel {
     display: flex !important;
-    flex: 1 !important;
+    flex-direction: column !important;
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
     height: 100% !important;
+    overflow: hidden !important;
+  }
+
+  .terminal-panel.active-mobile-panel .panel-content {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  /* Chart Toolbar Mobile Fit (Prevents Timeframe Button Clipping) */
+  #view_terminal .chart-toolbar {
+    padding: 8px 10px !important;
+    gap: 6px !important;
+    flex-wrap: nowrap !important;
+  }
+
+  #view_terminal .chart-toolbar .panel-title {
+    font-size: 0.72rem !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    min-width: 0 !important;
+  }
+
+  #view_terminal .chart-toolbar > div:first-child {
+    min-width: 0 !important;
+    flex: 1 1 auto !important;
+    overflow: hidden !important;
+  }
+
+  #view_terminal .chart-toolbar > div:last-child {
+    flex-shrink: 0 !important;
+    gap: 6px !important;
+  }
+
+  #view_terminal .chart-layout-btn,
+  #view_terminal .tf-tray-trigger-btn {
+    padding: 5px 8px !important;
+    font-size: 0.72rem !important;
+    gap: 4px !important;
+  }
+
+  #view_terminal .tf-tray-trigger-btn {
+    max-width: 112px !important;
+  }
+
+  #view_terminal #current_tf_display {
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+  }
+
+  #view_terminal .tf-dropdown-menu,
+  #view_terminal .chart-layout-popover {
+    max-width: calc(100vw - 24px) !important;
+    right: 0 !important;
+    left: auto !important;
   }
 
   .saas-mobile-bottom-bar {

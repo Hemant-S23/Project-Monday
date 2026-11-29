@@ -504,12 +504,28 @@ export class TerminalUI {
       document.querySelectorAll('.intel-switch-tab').forEach(tab => {
         tab.classList.toggle('active', tab.dataset.intelView === initialView);
       });
+
+      const mIntelBtn = document.getElementById('m_bottom_intel_btn');
+      if (mIntelBtn && window.innerWidth <= 900) {
+        document.querySelectorAll('.saas-mobile-tab-btn').forEach(b => b.classList.remove('active'));
+        mIntelBtn.classList.add('active');
+      }
     };
 
     const closeIntelDeck = () => {
       if (!intelDeckModal) return;
       intelDeckModal.style.display = 'none';
       intelDeckModal.classList.remove('open');
+
+      const mIntelBtn = document.getElementById('m_bottom_intel_btn');
+      if (mIntelBtn && mIntelBtn.classList.contains('active')) {
+        mIntelBtn.classList.remove('active');
+        const activeView = document.querySelector('.saas-page-view.active');
+        const activePage = activeView ? activeView.id.replace('view_', '') : 'terminal';
+        document.querySelectorAll('.saas-mobile-tab-btn').forEach(b => {
+          b.classList.toggle('active', b.dataset.page === activePage);
+        });
+      }
     };
 
     window.openIntelligenceDeck = openIntelDeck;
@@ -528,7 +544,7 @@ export class TerminalUI {
     if (mBottomIntelBtn) {
       mBottomIntelBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const isMobile = window.innerWidth <= 768;
+        const isMobile = window.innerWidth <= 900;
         openIntelDeck(isMobile ? 'macro' : 'split');
       });
     }
@@ -1153,7 +1169,12 @@ export class TerminalUI {
     document.querySelectorAll('.saas-nav-item, .saas-mobile-tab-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
         const pageKey = e.currentTarget.dataset.page;
-        if (pageKey) this.switchPage(pageKey);
+        if (pageKey) {
+          if (typeof window.closeIntelligenceDeck === 'function') {
+            window.closeIntelligenceDeck();
+          }
+          this.switchPage(pageKey);
+        }
       });
     });
 

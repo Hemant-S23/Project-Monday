@@ -4093,46 +4093,132 @@ html, body {
 /* =========================================================================
    MOBILE RESPONSIVENESS (< 768px): NATIVE SLIDE-UP BOTTOM SHEET
    ========================================================================= */
-@media (max-width: 768px) {
+@media (max-width: 900px) {
   .intelligence-deck-modal {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 900 !important;
     padding: 0 !important;
-    align-items: flex-end !important;
+    padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
+    align-items: stretch !important;
+    justify-content: stretch !important;
+    background: #060913 !important;
+  }
+
+  .intelligence-deck-modal .modal-backdrop {
+    display: none !important;
   }
 
   .intel-deck-dialog {
     width: 100% !important;
     max-width: 100% !important;
-    height: 88vh !important;
-    max-height: 88vh !important;
-    border-radius: 24px 24px 0 0 !important;
-    border-bottom: none !important;
-    border-left: none !important;
-    border-right: none !important;
+    height: 100% !important;
+    max-height: 100% !important;
+    border-radius: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: linear-gradient(180deg, #070b14 0%, #050810 100%) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
   }
 
+  .intel-deck-dialog::before,
   .intel-sheet-handle {
-    display: block !important;
+    display: none !important;
   }
 
   .intel-deck-header {
     height: auto !important;
-    min-height: 54px !important;
-    padding: 10px 16px !important;
+    min-height: 0 !important;
+    padding: 12px 14px 10px !important;
+    display: flex !important;
     flex-wrap: wrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 10px !important;
+    background: rgba(10, 15, 28, 0.9) !important;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.1) !important;
+    flex-shrink: 0 !important;
+  }
+
+  .intel-deck-title-wrap {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    gap: 8px !important;
+  }
+
+  .intel-deck-title {
+    font-size: 0.92rem !important;
+    font-weight: 800 !important;
+    letter-spacing: 0.02em !important;
+  }
+
+  .intel-deck-title span {
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+  }
+
+  .intel-deck-status-chip {
+    display: none !important;
+  }
+
+  .intel-deck-header .modal-close-btn {
+    order: 2 !important;
+    width: 32px !important;
+    height: 32px !important;
+    border-radius: 9px !important;
+    background: rgba(255, 255, 255, 0.06) !important;
+    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+    flex-shrink: 0 !important;
+  }
+
+  .intel-deck-view-switcher {
+    order: 3 !important;
+    width: 100% !important;
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 4px !important;
+    padding: 4px !important;
+    background: rgba(15, 23, 42, 0.85) !important;
+    border: 1px solid rgba(148, 163, 184, 0.12) !important;
+    border-radius: 10px !important;
+    box-sizing: border-box !important;
   }
 
   .intel-deck-view-switcher button[data-intel-view="split"] {
     display: none !important;
   }
 
+  .intel-switch-tab {
+    justify-content: center !important;
+    padding: 8px 10px !important;
+    font-size: 0.78rem !important;
+    border-radius: 7px !important;
+    white-space: nowrap !important;
+  }
+
   .intel-deck-body {
     grid-template-columns: 1fr !important;
-    padding: 14px 16px 28px !important;
+    padding: 12px 14px 24px !important;
+    gap: 12px !important;
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
     overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
   }
 
   .intel-deck-body.view-split {
     grid-template-columns: 1fr !important;
+  }
+
+  .intel-deck-body .news-card-badge,
+  .intel-deck-body .news-impact-badge,
+  .intel-deck-body .event-risk-badge,
+  .intel-deck-body .radar-badge {
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
   }
 }
 

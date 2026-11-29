@@ -329,12 +329,13 @@ class App {
           'monday_guest_uuid',
           'monday_risk_accepted',
           'monday_trader_name',
-          'monday_theme'
+          'monday_theme',
+          'monday_supabase_config'
         ]);
         const keysToRemove = [];
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
-          if (k && !preserveKeys.has(k)) {
+          if (k && !preserveKeys.has(k) && !k.startsWith('sb-')) {
             keysToRemove.push(k);
           }
         }
@@ -349,23 +350,38 @@ class App {
       }
     } catch (e) {}
 
+    // Cross-tab and post-login real-time cloud synchronizer (registered BEFORE authManager.ready() so no event is missed)
+    window.addEventListener('monday:auth-changed', (e) => {
+      if (e.detail && !e.detail.isGuest) {
+        console.log('[App] Auth state updated across context. Synchronizing cockpit for:', e.detail.email);
+        this.handleAuthSuccess(e.detail);
+      }
+    });
+
     // 0. Verify Auth Session & update UI state (Strict Google Authentication Gate)
     await this.authManager.ready();
     let currentUser = this.authManager.getUser();
-    if (!currentUser || currentUser.isGuest || !currentUser.id || currentUser.id.startsWith('guest_') || currentUser.id === 'guest_autopilot') {
-      const hasOAuthTokens = (window.location.hash && (window.location.hash.includes('access_token') || window.location.hash.includes('type='))) ||
-        (window.location.search && window.location.search.includes('code='));
-      if (!hasOAuthTokens) {
-        window.location.replace('index.html');
-        return;
+    const hasOAuthTokens = (window.location.hash && (window.location.hash.includes('access_token') || window.location.hash.includes('type='))) ||
+      (window.location.search && window.location.search.includes('code='));
+
+    // If OAuth tokens are in URL but Supabase is still finalizing PKCE exchange, wait briefly for session hydration
+    if ((!currentUser || currentUser.isGuest) && hasOAuthTokens) {
+      for (let i = 0; i < 20; i++) {
+        await new Promise(r => setTimeout(r, 150));
+        currentUser = this.authManager.getUser();
+        if (currentUser && !currentUser.isGuest && currentUser.id) break;
       }
     }
-    if (currentUser) {
-      this.ui.updateUserProfile(currentUser);
-      this.ui.hideAuthOverlay();
-      this.paperTrader.setUser(currentUser.id);
-      this.riskEngine.setAccountBalance(this.paperTrader.balance);
+
+    if (!currentUser || currentUser.isGuest || !currentUser.id || currentUser.id.startsWith('guest_') || currentUser.id === 'guest_autopilot') {
+      window.location.replace('pages/auth.html');
+      return;
     }
+
+    this.ui.updateUserProfile(currentUser);
+    this.ui.hideAuthOverlay();
+    this.paperTrader.setUser(currentUser.id);
+    this.riskEngine.setAccountBalance(this.paperTrader.balance);
 
     // Immediate Synchronous State Sync (Zero-Lag Frame 0 HUD, Open Positions, and Journal Restoration)
     this.updateTradeJournalAndStats();
@@ -400,14 +416,6 @@ class App {
 
     // Set up network online reconnect listener for automatic cloud sync
     this.setupNetworkReconciliation();
-
-    // Cross-tab and post-login real-time cloud synchronizer
-    window.addEventListener('monday:auth-changed', (e) => {
-      if (e.detail) {
-        console.log('[App] Auth state updated across context. Synchronizing cockpit for:', e.detail.email);
-        this.handleAuthSuccess(e.detail);
-      }
-    });
 
     // 2. Non-blocking Asynchronous Background Market Hydration & Sync (Never freezes UI or scrolling)
     (async () => {

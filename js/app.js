@@ -1009,6 +1009,14 @@ class App {
           continue;
         }
 
+        // Anomaly Guard 3: Rapid Shield-Cut loop glitch trades (SHIELD_EMERGENCY closed within <= 3 minutes)
+        const durationMs = closedAtTime - openedAtTime;
+        if (parsedMeta.exitReason === 'SHIELD_EMERGENCY' && durationMs <= 3 * 60 * 1000) {
+          console.warn(`[Cloud Sanitizer] Purging Shield-Cut loop glitch trade ${ct.id} (${ct.asset}): dur=${Math.round(durationMs / 1000)}s, pnl=${pnlUSD}`);
+          corruptedIdsToDelete.push(ct.id);
+          continue;
+        }
+
         // Anomaly Guard 2: Over-loss / Double-SL circuit-breaker glitch (loss > 1.15x planned SL + fees)
         let wasHealed = false;
         const maxLossFloor = +(safeRisk * 1.15 + fee).toFixed(2);

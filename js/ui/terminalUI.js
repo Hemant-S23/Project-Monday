@@ -279,6 +279,12 @@ export class TerminalUI {
     // Native Android / Mobile Dedicated Multi-Page Navigation Router (5 Billion Dollar SaaS APK Experience)
     document.querySelectorAll('.mobile-tab-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
+        if (e.currentTarget.id === 'm_tab_watchlist' || e.currentTarget.dataset.page === 'watchlist') {
+          e.stopPropagation();
+          const wBtn = document.getElementById('watchlist_tray_btn');
+          if (wBtn) wBtn.click();
+          return;
+        }
         const page = e.currentTarget.dataset.page || 
           (e.currentTarget.id === 'm_tab_chart' ? 'chart' :
            e.currentTarget.id === 'm_tab_strategy' ? 'strategy' :
@@ -604,7 +610,8 @@ export class TerminalUI {
     }
 
     document.addEventListener('click', (e) => {
-      if (watchlistTrayWrapper && !watchlistTrayWrapper.contains(e.target)) {
+      const mTabWatchlist = document.getElementById('m_tab_watchlist');
+      if (watchlistTrayWrapper && !watchlistTrayWrapper.contains(e.target) && (!mTabWatchlist || !mTabWatchlist.contains(e.target))) {
         watchlistTrayWrapper.classList.remove('open');
         if (watchlistTrayPopover) watchlistTrayPopover.classList.remove('active');
         if (watchlistTrayBtn) watchlistTrayBtn.setAttribute('aria-expanded', 'false');

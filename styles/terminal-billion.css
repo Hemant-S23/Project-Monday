@@ -8080,10 +8080,49 @@ html, body {
     display: contents !important;
   }
 
-  .header-ticker-strip .watchlist-hub,
   .header-ticker-strip .live-ticker-box,
-  .header-ticker-strip .feed-badge {
+  .header-ticker-strip .feed-badge,
+  #watchlist_tray_btn {
     display: none !important;
+  }
+
+  .header-ticker-strip .watchlist-hub,
+  .header-ticker-strip .watchlist-tray-wrapper {
+    display: contents !important;
+  }
+
+  .watchlist-tray-popover:not(.active) {
+    display: none !important;
+  }
+
+  .watchlist-tray-wrapper.open .watchlist-tray-popover,
+  .watchlist-tray-popover.active {
+    display: flex !important;
+    flex-direction: column !important;
+    position: fixed !important;
+    top: 58px !important;
+    bottom: 72px !important;
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    max-width: calc(100vw - 16px) !important;
+    height: auto !important;
+    max-height: none !important;
+    z-index: 20000 !important;
+    background: rgba(10, 16, 30, 0.98) !important;
+    backdrop-filter: blur(28px) saturate(180%) !important;
+    -webkit-backdrop-filter: blur(28px) saturate(180%) !important;
+    border: 1px solid rgba(56, 189, 248, 0.35) !important;
+    border-radius: 16px !important;
+    overflow: hidden !important;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.85), 0 0 0 100vmax rgba(2, 6, 16, 0.72) !important;
+  }
+
+  .watchlist-tray-popover.active .watchlist-tray-body {
+    flex: 1 1 auto !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    max-height: none !important;
   }
 
   #crypto_search_container:not(.mobile-active) {
@@ -8235,16 +8274,23 @@ html, body {
     z-index: 10 !important;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35) !important;
     flex-shrink: 0 !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    scrollbar-width: none !important;
+  }
+
+  #view_terminal .mobile-nav-tabs::-webkit-scrollbar {
+    display: none !important;
   }
 
   #view_terminal .mobile-nav-tabs .mobile-tab-btn {
-    flex: 1 1 0 !important;
+    flex: 1 0 auto !important;
     flex-direction: row !important;
     align-items: center !important;
     justify-content: center !important;
     gap: 5px !important;
-    padding: 7px 6px !important;
-    font-size: 0.74rem !important;
+    padding: 7px 9px !important;
+    font-size: 0.72rem !important;
     font-weight: 700 !important;
     border-radius: 8px !important;
     color: #94a3b8 !important;
@@ -9033,10 +9079,49 @@ html, body {
     display: contents !important;
   }
 
-  .header-ticker-strip .watchlist-hub,
   .header-ticker-strip .live-ticker-box,
-  .header-ticker-strip .feed-badge {
+  .header-ticker-strip .feed-badge,
+  #watchlist_tray_btn {
     display: none !important;
+  }
+
+  .header-ticker-strip .watchlist-hub,
+  .header-ticker-strip .watchlist-tray-wrapper {
+    display: contents !important;
+  }
+
+  .watchlist-tray-popover:not(.active) {
+    display: none !important;
+  }
+
+  .watchlist-tray-wrapper.open .watchlist-tray-popover,
+  .watchlist-tray-popover.active {
+    display: flex !important;
+    flex-direction: column !important;
+    position: fixed !important;
+    top: 58px !important;
+    bottom: 72px !important;
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    max-width: calc(100vw - 16px) !important;
+    height: auto !important;
+    max-height: none !important;
+    z-index: 20000 !important;
+    background: rgba(10, 16, 30, 0.98) !important;
+    backdrop-filter: blur(28px) saturate(180%) !important;
+    -webkit-backdrop-filter: blur(28px) saturate(180%) !important;
+    border: 1px solid rgba(56, 189, 248, 0.35) !important;
+    border-radius: 16px !important;
+    overflow: hidden !important;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.85), 0 0 0 100vmax rgba(2, 6, 16, 0.72) !important;
+  }
+
+  .watchlist-tray-popover.active .watchlist-tray-body {
+    flex: 1 1 auto !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    max-height: none !important;
   }
 
   #crypto_search_container:not(.mobile-active) {

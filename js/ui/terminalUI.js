@@ -2500,14 +2500,22 @@ export class TerminalUI {
     }
 
     const formatWatchlistLiveHtml = (sym) => {
-      const m = liveMarketMap.get(sym.toUpperCase());
-      if (!m || !m.price) return '';
+      const cleanSym = (sym || '').toUpperCase().replace(/(\/USD|USDT|USD)$/, '');
+      let m = liveMarketMap.get(cleanSym);
+      if ((!m || !m.price) && this.callbacks && typeof this.callbacks.onGetAssetSnapshot === 'function') {
+        m = this.callbacks.onGetAssetSnapshot(cleanSym);
+      }
+      if (!m || !m.price || m.price <= 0) {
+        return `<span class="tray-asset-live" data-watchlist-live="${cleanSym}"><span class="tray-live-price">--</span></span>`;
+      }
       const p = Number(m.price);
-      const fmtP = p >= 1000 ? `$${p.toLocaleString('en-US', { maximumFractionDigits: 2 })}` : (p >= 1 ? `$${p.toFixed(2)}` : `$${p.toFixed(4)}`);
+      const fmtP = p >= 1000
+        ? `$${p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+        : (p >= 1 ? `$${p.toFixed(2)}` : (p >= 0.01 ? `$${p.toFixed(4)}` : `$${p.toFixed(6)}`));
       const chg = Number(m.changePercent || 0);
       const isPos = chg >= 0;
       return `
-        <span class="tray-asset-live">
+        <span class="tray-asset-live" data-watchlist-live="${cleanSym}">
           <span class="tray-live-price">${fmtP}</span>
           <span class="tray-live-chg ${isPos ? 'bullish' : 'bearish'}">${isPos ? '+' : ''}${chg.toFixed(2)}%</span>
         </span>
@@ -2614,6 +2622,8 @@ export class TerminalUI {
         this.setActiveWatchlistAsset(asset);
         const trayWrapper = document.getElementById('watchlist_tray_wrapper');
         if (trayWrapper) trayWrapper.classList.remove('open');
+        const trayPopover = document.getElementById('watchlist_tray_popover');
+        if (trayPopover) trayPopover.classList.remove('active');
       });
     });
 
@@ -2633,6 +2643,34 @@ export class TerminalUI {
         const asset = btn.dataset.asset;
         this.toggleStar(asset, market);
       });
+    });
+
+    // Warm up live stats & WebSocket subscriptions for all displayed Watchlist coins (including FARTCOIN, OP, ARB, etc.)
+    if (this.callbacks && typeof this.callbacks.onWarmWatchlistAssets === 'function') {
+      const allSyms = new Set([...starred]);
+      sections.forEach(s => s.assets.forEach(a => allSyms.add(a.sym)));
+      this.callbacks.onWarmWatchlistAssets(Array.from(allSyms)).catch(() => {});
+    }
+  }
+
+  updateWatchlistLivePrices() {
+    const trayBody = document.getElementById('watchlist_tray_body');
+    if (!trayBody || !this.callbacks || typeof this.callbacks.onGetAssetSnapshot !== 'function') return;
+    trayBody.querySelectorAll('[data-watchlist-live]').forEach(el => {
+      const sym = el.getAttribute('data-watchlist-live');
+      if (!sym) return;
+      const m = this.callbacks.onGetAssetSnapshot(sym);
+      if (!m || !m.price || m.price <= 0) return;
+      const p = Number(m.price);
+      const fmtP = p >= 1000
+        ? `$${p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+        : (p >= 1 ? `$${p.toFixed(2)}` : (p >= 0.01 ? `$${p.toFixed(4)}` : `$${p.toFixed(6)}`));
+      const chg = Number(m.changePercent || 0);
+      const isPos = chg >= 0;
+      el.innerHTML = `
+        <span class="tray-live-price">${fmtP}</span>
+        <span class="tray-live-chg ${isPos ? 'bullish' : 'bearish'}">${isPos ? '+' : ''}${chg.toFixed(2)}%</span>
+      `;
     });
   }
 

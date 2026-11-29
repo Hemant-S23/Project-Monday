@@ -70,6 +70,43 @@ class App {
       onMarketChange: (market) => this.switchMarket(market),
       onTimeframeChange: (tf) => this.switchTimeframe(tf),
       onSearchCrypto: (query) => this.getActiveAdapter().searchAssets(query),
+      onGetAssetSnapshot: (asset) => {
+        const adapter = this.getActiveAdapter();
+        return adapter ? adapter.getSnapshot(asset) : null;
+      },
+      onWarmWatchlistAssets: async (assets = []) => {
+        const adapter = this.getActiveAdapter();
+        if (!adapter || !Array.isArray(assets) || assets.length === 0) return;
+        const toFetch = [];
+        const wsSyms = [];
+        for (const raw of assets) {
+          const sym = (raw || '').toUpperCase().replace(/(\/USD|USDT|USD)$/, '');
+          if (!sym) continue;
+          const snap = adapter.getSnapshot(sym);
+          const cached = adapter.cache?.[sym];
+          const isStale = !cached || !cached.lastUpdate || (Date.now() - cached.lastUpdate > 20000);
+          if (!snap || !snap.price || snap.price <= 0 || isStale) {
+            toFetch.push(sym);
+          }
+          wsSyms.push(`${sym}-USD`);
+        }
+        if (wsSyms.length > 0 && typeof adapter.sendWsSubscription === 'function') {
+          adapter.sendWsSubscription(wsSyms);
+        }
+        if (toFetch.length > 0) {
+          await Promise.allSettled(
+            toFetch.map(async (sym) => {
+              if (!adapter.cache[sym]) {
+                adapter.cache[sym] = { price: 0, changePercent: 0, '1H': [], '5M': [], lastUpdate: 0 };
+              }
+              await adapter.refreshStats(sym);
+            })
+          );
+          if (this.ui && typeof this.ui.updateWatchlistLivePrices === 'function') {
+            this.ui.updateWatchlistLivePrices();
+          }
+        }
+      },
       onSendMessage: (msg) => this.handleUserMessage(msg),
       onToggleVoice: () => this.toggleVoiceListening(),
       onToggleMute: () => this.voiceAssistant.toggleMute(),

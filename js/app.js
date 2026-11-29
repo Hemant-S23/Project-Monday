@@ -935,6 +935,8 @@ class App {
       // 2. Authoritative Cloud-First Hydration for Closed Trades Ledger
       const newClosedTrades = [];
       const seenClosedSignatures = new Set();
+      const corruptedIdsToDelete = [];
+      const tradesToHealInCloud = [];
 
       for (const [id, ct] of cloudClosedMap.entries()) {
         if (ct.id && (ct.id.toLowerCase().includes('test') || ct.id.toLowerCase().includes('bat'))) continue;
@@ -954,7 +956,37 @@ class App {
         seenClosedSignatures.add(sig);
 
         const fee = Number(parsedMeta.feesUSD || parsedMeta.totalFeesUSD || 0);
-        newClosedTrades.push({
+        const riskUSD = Number(ct.risk_usd || 20);
+        const safeRisk = riskUSD > 0 ? riskUSD : 20;
+        let pnlUSD = Number(ct.pnl_usd || 0);
+        let rMultiple = Number(ct.r_multiple || 0);
+        let exitPrice = ct.exit_price ? Number(ct.exit_price) : null;
+        let result = ct.result || (pnlUSD >= 0 ? 'WIN' : 'LOSS');
+        let grossPnLUSD = Number(parsedMeta.grossPnLUSD !== undefined ? parsedMeta.grossPnLUSD : (pnlUSD + fee));
+
+        // Anomaly Guard 1: Extreme feed-spike glitch (loss > 3x locked margin/risk — mathematically impossible)
+        if (pnlUSD < -(Math.max(safeRisk, 20) * 3)) {
+          console.warn(`[Cloud Sanitizer] Purging extreme glitch trade ${ct.id} (${ct.asset}): pnl=${pnlUSD}, risk=${safeRisk}`);
+          corruptedIdsToDelete.push(ct.id);
+          continue;
+        }
+
+        // Anomaly Guard 2: Over-loss / Double-SL circuit-breaker glitch (loss > 1.15x planned SL + fees)
+        let wasHealed = false;
+        const maxLossFloor = +(safeRisk * 1.15 + fee).toFixed(2);
+        if (pnlUSD < -maxLossFloor) {
+          console.warn(`[Cloud Sanitizer] Clamping over-loss trade ${ct.id} (${ct.asset}): pnl=${pnlUSD} -> -${+(safeRisk + fee).toFixed(2)}`);
+          grossPnLUSD = -safeRisk;
+          pnlUSD = -+(safeRisk + fee).toFixed(2);
+          rMultiple = -1.0;
+          result = 'LOSS';
+          if (ct.stop_loss && Number(ct.stop_loss) > 0) {
+            exitPrice = Number(ct.stop_loss);
+          }
+          wasHealed = true;
+        }
+
+        const tradeObj = {
           id: ct.id,
           market: ct.market || 'Crypto',
           asset: ct.asset,
@@ -963,25 +995,41 @@ class App {
           stopLoss: Number(ct.stop_loss),
           target: Number(ct.target_price),
           positionSize: Number(ct.position_size || 0),
-          riskUSD: Number(ct.risk_usd || 20),
+          riskUSD: safeRisk,
+          marginUSD: safeRisk,
           rewardUSD: Number(ct.reward_usd || 60),
           rrRatio: Number(ct.rr_ratio || 3.0),
           status: 'CLOSED',
-          result: ct.result || (Number(ct.pnl_usd || 0) >= 0 ? 'WIN' : 'LOSS'),
-          pnlUSD: Number(ct.pnl_usd || 0),
-          rMultiple: Number(ct.r_multiple || 0),
-          exitPrice: ct.exit_price ? Number(ct.exit_price) : null,
-          exitReason: parsedMeta.exitReason || (ct.result === 'WIN' ? 'TAKE_PROFIT' : 'STOP_LOSS'),
+          result,
+          pnlUSD,
+          rMultiple,
+          exitPrice,
+          exitReason: parsedMeta.exitReason || (result === 'WIN' ? 'TAKE_PROFIT' : 'STOP_LOSS'),
           feesUSD: fee,
           totalFeesUSD: fee,
           brokerageFeeUSD: Number(parsedMeta.brokerageFeeUSD !== undefined ? parsedMeta.brokerageFeeUSD : (fee > 0 ? +(fee / 1.18).toFixed(2) : 0)),
           gstUSD: Number(parsedMeta.gstUSD !== undefined ? parsedMeta.gstUSD : (fee > 0 ? +(fee - fee / 1.18).toFixed(2) : 0)),
-          grossPnLUSD: Number(parsedMeta.grossPnLUSD !== undefined ? parsedMeta.grossPnLUSD : (Number(ct.pnl_usd || 0) + fee)),
+          grossPnLUSD,
+          grossPnlUSD: grossPnLUSD,
           openedAt: openedAtTime,
           closedAt: closedAtTime
-        });
+        };
+
+        newClosedTrades.push(tradeObj);
+        if (wasHealed) {
+          tradesToHealInCloud.push(tradeObj);
+        }
       }
 
+      // Chronological pass to compute exact postTradeBalance for every trade
+      newClosedTrades.sort((a, b) => (a.closedAt || 0) - (b.closedAt || 0));
+      let runningBalance = this.paperTrader.initialBalance || 2000;
+      for (const t of newClosedTrades) {
+        runningBalance = +(runningBalance + (Number(t.pnlUSD) || 0)).toFixed(2);
+        t.postTradeBalance = runningBalance;
+      }
+
+      // Sort descending for UI display
       newClosedTrades.sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0));
       this.paperTrader.trades = newClosedTrades;
 
@@ -989,8 +1037,31 @@ class App {
       const totalRealized = this.paperTrader.trades
         .filter(t => t.status === 'CLOSED')
         .reduce((sum, t) => sum + (Number(t.pnlUSD) || 0), 0);
-      this.paperTrader.balance = Math.max(2000, +(this.paperTrader.initialBalance + totalRealized).toFixed(2));
+      this.paperTrader.balance = Math.max(0, +(this.paperTrader.initialBalance + totalRealized).toFixed(2));
       this.riskEngine.setAccountBalance(this.paperTrader.balance);
+
+      // Background Cloud Persistence for any healed/purged anomaly rows (Idempotent)
+      if (corruptedIdsToDelete.length > 0 || tradesToHealInCloud.length > 0) {
+        (async () => {
+          try {
+            for (const badId of corruptedIdsToDelete) {
+              await fetch(`${cfg.url}/rest/v1/paper_trades?id=eq.${encodeURIComponent(badId)}`, {
+                method: 'DELETE',
+                headers: {
+                  'apikey': cfg.anonKey,
+                  'Authorization': `Bearer ${token}`
+                }
+              });
+            }
+            for (const healed of tradesToHealInCloud) {
+              await this.syncTradeToSupabase(healed);
+            }
+            console.log(`[Cloud Sanitizer] Cleaned ${corruptedIdsToDelete.length} glitch trade(s) and healed ${tradesToHealInCloud.length} over-loss trade(s).`);
+          } catch (cleanErr) {
+            console.warn('[Cloud Sanitizer] Background cleanup warning:', cleanErr);
+          }
+        })();
+      }
 
       this.updateTradeJournalAndStats();
       this.ui.updateOpenPositions(this.paperTrader.openPositions);

@@ -8431,13 +8431,16 @@ html, body {
 
   /* Inline Terminal Sub-View Switcher (Universal 5-Col Grid — Zero Clipping on Any Screen) */
   .terminal-wrapper {
+    padding: 0 !important;
+    padding-bottom: 0 !important;
+    margin: 0 !important;
     gap: 6px !important;
     height: 100% !important;
     min-height: 0 !important;
     width: 100% !important;
     max-width: 100% !important;
     box-sizing: border-box !important;
-    overflow-x: hidden !important;
+    overflow: hidden !important;
   }
 
   #view_terminal .mobile-nav-tabs {
@@ -8518,10 +8521,11 @@ html, body {
     display: none !important;
   }
 
-  .terminal-panel.active-mobile-panel {
+  .terminal-panel.active-mobile-panel,
+  #view_terminal #panel_chart.active-mobile-panel {
     display: flex !important;
     flex-direction: column !important;
-    flex: 1 1 auto !important;
+    flex: 1 1 0% !important;
     min-height: 0 !important;
     height: 100% !important;
     width: 100% !important;
@@ -8539,7 +8543,9 @@ html, body {
 
   /* Chart Toolbar Mobile Fit (Prevents Timeframe Button & Right Edge Clipping) */
   #view_terminal .chart-toolbar {
-    padding: 7px 9px !important;
+    height: 42px !important;
+    min-height: 42px !important;
+    padding: 5px 9px !important;
     gap: 6px !important;
     flex-wrap: nowrap !important;
     width: 100% !important;
@@ -8668,7 +8674,7 @@ html, body {
   }
 
   .saas-main-viewport {
-    padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
+    padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
     min-height: 0 !important;
     box-sizing: border-box !important;
   }

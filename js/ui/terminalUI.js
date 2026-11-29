@@ -519,11 +519,19 @@ export class TerminalUI {
     const btnOpenMacro = document.getElementById('btn_open_macro_deck');
     const btnOpenDeck = document.getElementById('deck_toggle_btn');
     const tickerSummary = document.getElementById('context_deck_summary_ticker');
+    const mBottomIntelBtn = document.getElementById('m_bottom_intel_btn');
 
     if (btnOpenPattern) btnOpenPattern.addEventListener('click', (e) => { e.stopPropagation(); openIntelDeck('pattern'); });
     if (btnOpenMacro) btnOpenMacro.addEventListener('click', (e) => { e.stopPropagation(); openIntelDeck('macro'); });
     if (btnOpenDeck) btnOpenDeck.addEventListener('click', (e) => { e.stopPropagation(); openIntelDeck('split'); });
     if (tickerSummary) tickerSummary.addEventListener('click', (e) => { e.stopPropagation(); openIntelDeck('split'); });
+    if (mBottomIntelBtn) {
+      mBottomIntelBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isMobile = window.innerWidth <= 768;
+        openIntelDeck(isMobile ? 'macro' : 'split');
+      });
+    }
 
     if (closeIntelDeckBtn) closeIntelDeckBtn.addEventListener('click', closeIntelDeck);
     if (intelDeckBackdrop) intelDeckBackdrop.addEventListener('click', closeIntelDeck);

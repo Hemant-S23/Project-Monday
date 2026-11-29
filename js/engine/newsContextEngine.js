@@ -156,15 +156,29 @@ export class NewsContextEngine {
             };
           });
 
-          // Check if any recent article is an urgent shock
+          // Check if any recent article (within last 2 hours) is an urgent shock
+          const systemicShockPattern = /\b(flash\s*crash|trading\s*halt|emergency\s*rate|emergency\s*cut|war\s*declared|missile\s*strike|sanctions\s*imposed|binance|coinbase|tether|usdt|usdc|ftx)\b/i;
+          const knownCoins = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'NEAR', 'ARB', 'OP', 'SUI', 'APT', 'INJ', 'UNI', 'LTC', 'BCH', 'SHIB', 'PEPE', 'GRT', 'AXS', 'IO'];
+
           for (const art of this.liveRssArticles.slice(0, 3)) {
+            const ageMs = now - (art.timestamp || now);
+            if (ageMs > 2 * 3600 * 1000) continue; // Stale RSS items (>2h) never trigger emergency shield
+
             const titleLower = art.title.toLowerCase();
             const hasRecovery = benignRecoveryPattern.test(titleLower);
             const isAcuteShock = !hasRecovery && acuteShockPatterns.some(p => p.test(titleLower));
             if (isAcuteShock) {
+              const isSystemic = systemicShockPattern.test(titleLower);
+              const matchedCoins = knownCoins.filter(c => new RegExp(`\\b${c}\\b`, 'i').test(art.title));
+              if (!isSystemic && matchedCoins.length === 0) {
+                // Unrelated DeFi/small-cap headline: do not globally halt all coins
+                continue;
+              }
               shocks.push({
                 ...art,
+                isShock: true,
                 riskLevel: 'High',
+                affectedAssets: isSystemic ? ['BTC', 'ETH', 'SOL', 'Crypto'] : matchedCoins,
                 title: `🚨 BREAKING: ${art.title}`
               });
             }
@@ -328,8 +342,10 @@ export class NewsContextEngine {
     const now = Date.now();
     const relevant = this.getEventsForAsset(asset, market);
 
-    // 1. Live Breaking Shock Check (Flash crashes, black swan wicks, regulatory emergency)
-    const hasShock = this.activeShockEvents && this.activeShockEvents.some(s => s.riskLevel === 'High');
+    // 1. Live Breaking Shock Check (Strictly scoped to shocks affecting THIS asset)
+    const activeShockIds = new Set((this.activeShockEvents || []).map(s => s.id));
+    const matchedShock = relevant.find(e => e.riskLevel === 'High' && activeShockIds.has(e.id));
+    const hasShock = !!matchedShock;
 
     // 2. Scheduled High-Impact Event Danger Zone (Active strictly within ±15 minutes of scheduled drop)
     const imminentHighEvent = relevant.find(e => {
@@ -342,8 +358,8 @@ export class NewsContextEngine {
     const isShieldTriggered = !!(hasShock || imminentHighEvent);
 
     if (isShieldTriggered) {
-      const shockTitle = hasShock 
-        ? this.activeShockEvents.find(s => s.riskLevel === 'High')?.title || 'Market Shock'
+      const shockTitle = hasShock
+        ? (matchedShock?.title || 'Market Shock')
         : (imminentHighEvent ? imminentHighEvent.title : 'High-Impact Macro Event');
       return {
         level: 'High',

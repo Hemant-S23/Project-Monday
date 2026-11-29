@@ -1026,6 +1026,7 @@ class App {
 
         const tradeObj = {
           id: ct.id,
+          signalId: parsedMeta.signalId || null,
           market: ct.market || 'Crypto',
           asset: ct.asset,
           direction: ct.direction,
@@ -1133,7 +1134,14 @@ class App {
             if (this.paperTrader.openPositions.length >= settings.maxTrades) break;
             if (this._filledSignalIds && this._filledSignalIds.has(cs.id)) continue;
 
-            const alreadyOpen = this.paperTrader.openPositions.some(p => p.asset === cs.asset);
+            let csMeta = {};
+            if (cs.strategy) { try { csMeta = JSON.parse(cs.strategy); } catch (e) {} }
+            if (csMeta.tradeId) continue;
+
+            const alreadyOpen = this.paperTrader.openPositions.some(p => p.asset === cs.asset || (p.signalId && p.signalId === cs.id));
+            const alreadyTradedSignal = (this.paperTrader.trades || []).some(t => t.signalId && t.signalId === cs.id);
+            if (alreadyTradedSignal) continue;
+
             const localSig = this.signalEngine?.signals?.find(s => s.id === cs.id);
             if (localSig && (localSig.inPortfolio || localSig.tradeId)) continue;
 
@@ -1141,10 +1149,11 @@ class App {
             if (this.isAssetOnCooldown(cs.asset, csDir)) continue;
             if (this.isSetupExhausted(cs.asset, csDir, Number(cs.entry_price), Number(cs.target_price))) continue;
 
-            // Never re-enter an asset+direction within 15 minutes of closing a trade on it (prevents open->cut->reopen loops)
+            // Block re-entry on same asset+direction for 15 minutes after a non-WIN exit (prevents open->cut->reopen loops)
             const recentlyClosed = (this.paperTrader.trades || []).some(t =>
               t.asset === cs.asset &&
               (t.direction || '').toUpperCase() === csDir &&
+              t.result !== 'WIN' &&
               (Date.now() - (t.closedAt || 0)) < 15 * 60 * 1000
             );
             if (recentlyClosed) continue;
@@ -1659,6 +1668,13 @@ class App {
 
             if (this.signalEngine) {
               this.signalEngine.onPositionClosed(pos, closed.result, livePrice);
+              const linkedSig = this.signalEngine.signals.find(s =>
+                (pos.signalId && s.id === pos.signalId) ||
+                (pos.id && s.tradeId === pos.id)
+              );
+              if (linkedSig) {
+                this.syncSignalToSupabase(linkedSig).catch(() => {});
+              }
             }
             this.syncTradeToSupabase(closed).catch(() => {});
             this.updateTradeJournalAndStats();
@@ -1942,14 +1958,17 @@ class App {
       return;
     }
 
-    // 3. Signal already traded / exhausted / cooldown / recent-close lock (Prevents infinite open->cut->reopen loops)
+    // 3. Signal already traded / exhausted / cooldown / recent-loss lock (Prevents infinite open->cut->reopen loops)
     if (signal.id && this._filledSignalIds && this._filledSignalIds.has(signal.id)) return;
     if (signal.inPortfolio || signal.tradeId) return;
+    if (signal.id && (this.paperTrader.trades || []).some(t => t.signalId && t.signalId === signal.id)) return;
+    if (signal.id && (this.paperTrader.openPositions || []).some(p => p.signalId && p.signalId === signal.id)) return;
     if (this.isAssetOnCooldown(signal.asset, sigDir)) return;
     if (this.isSetupExhausted(signal.asset, sigDir, signal.entryPrice, signal.takeProfitPrice)) return;
     const recentlyClosed = (this.paperTrader.trades || []).some(t =>
       t.asset === signal.asset &&
       (t.direction || '').toUpperCase() === sigDir &&
+      t.result !== 'WIN' &&
       (Date.now() - (t.closedAt || 0)) < 15 * 60 * 1000
     );
     if (recentlyClosed) return;
@@ -2001,6 +2020,7 @@ class App {
         engineSig.tradeId = trade.id;
         engineSig.inPortfolio = true;
         this.signalEngine.saveSignals();
+        this.syncSignalToSupabase(engineSig).catch(() => {});
       }
       this.updateTradeJournalAndStats();
       this.ui.updateOpenPositions(this.paperTrader.openPositions);
@@ -2450,6 +2470,7 @@ class App {
 
     const meta = {
       strategyName: trade.strategy || '20x Isolated HTF-Trend Pullback',
+      signalId: trade.signalId || null,
       openedAt: openedAtTime,
       closedAt: closedAtTime,
       exitReason: trade.exitReason || trade.closeReason || (trade.result === 'WIN' ? 'TAKE_PROFIT' : (trade.result === 'LOSS' ? 'STOP_LOSS' : null)),

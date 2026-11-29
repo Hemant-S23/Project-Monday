@@ -1378,9 +1378,19 @@ class App {
         if (!stillOpen) continue;
 
         const livePrice = adapter.getCurrentPrice(pos.asset) || pos.currentPrice || pos.entry;
-        if (!livePrice || livePrice <= 0) continue;
+        if (!livePrice || !isFinite(livePrice) || livePrice <= 0) continue;
+        // Sanity Guard: ignore corrupted/stale fallback price spikes (>3x or <0.25x entry)
+        if (pos.entry > 0 && (livePrice > pos.entry * 3 || livePrice < pos.entry * 0.25)) {
+          console.warn(`[CircuitBreaker] Ignored anomalous tick for ${pos.asset}: live=${livePrice}, entry=${pos.entry}`);
+          continue;
+        }
 
         const isLong = pos.direction === 'LONG';
+        // If Stop Loss is already crossed, defer to SL execution instead of circuit breaker
+        if (pos.stopLoss && (isLong ? livePrice <= Number(pos.stopLoss) : livePrice >= Number(pos.stopLoss))) {
+          continue;
+        }
+
         const posRiskUSD = Number(pos.riskUSD) || 1;
         const priceDelta = isLong ? (livePrice - pos.entry) : (pos.entry - livePrice);
         const grossPnl = priceDelta * (Number(pos.positionSize) || 0);

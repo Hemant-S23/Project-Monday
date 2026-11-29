@@ -296,11 +296,38 @@ export class PaperTrader {
       actualExit = exitPrice !== null ? Number(exitPrice) : Number(pos.currentPrice || pos.entry);
     }
     const isLong = pos.direction === 'LONG';
+
+    // EXCHANGE ORDER-BOOK & SLIPPAGE GUARD:
+    // For MANUAL or CIRCUIT_BREAKER (Structural Invalidation / Shield) exits,
+    // a resting Stop Loss or Take Profit on the exchange book caps the fill price.
+    if (baseResult !== 'WIN' && baseResult !== 'LOSS' && baseResult !== 'LIQUIDATED') {
+      if (!actualExit || !isFinite(actualExit) || actualExit <= 0) {
+        actualExit = Number(pos.currentPrice || pos.entry);
+      }
+      if (pos.stopLoss) {
+        const slNum = Number(pos.stopLoss);
+        if (slNum > 0 && (isLong ? actualExit < slNum : actualExit > slNum)) {
+          actualExit = slNum;
+          baseResult = 'LOSS';
+          canonicalReason = 'LOSS';
+        }
+      }
+      if (pos.target) {
+        const tpNum = Number(pos.target);
+        if (tpNum > 0 && (isLong ? actualExit > tpNum : actualExit < tpNum)) {
+          actualExit = tpNum;
+          baseResult = 'WIN';
+          canonicalReason = 'WIN';
+        }
+      }
+    }
+
     const priceDelta = isLong ? (actualExit - pos.entry) : (pos.entry - actualExit);
     
     // Tier-1 Institutional Perpetual Execution Fees
     const posSize = Number(pos.positionSize) || 0;
     const notional = Number(pos.notionalUSD) || +(Number(pos.entry || actualExit) * posSize).toFixed(2) || 0;
+    const margin = Number(pos.marginUSD) || +(notional / (Number(pos.leverage) || 20)).toFixed(2) || Number(pos.riskUSD) || 0;
     const entryFee = Number(pos.entryFeeUSD) || +(notional * DELTA_FEE_RATES.TAKER).toFixed(2) || 0;
     // TP exit is Maker (0.02%), SL / Manual exit is Taker (0.05%)
     const exitRate = baseResult === 'WIN' ? DELTA_FEE_RATES.MAKER : DELTA_FEE_RATES.TAKER;
@@ -316,7 +343,6 @@ export class PaperTrader {
     let result = baseResult;
 
     if (baseResult === 'LIQUIDATED') {
-      const margin = Number(pos.marginUSD) || +(notional / (Number(pos.leverage) || 20)).toFixed(2) || 0;
       grossPnlUSD = -margin;
       pnlUSD = -margin;
       rMultiple = -1.0;
@@ -324,6 +350,15 @@ export class PaperTrader {
     } else {
       grossPnlUSD = +(priceDelta * posSize).toFixed(2) || 0;
       pnlUSD = +(grossPnlUSD - totalCharges).toFixed(2) || 0; // Net Realized Settled to Wallet
+
+      // ISOLATED MARGIN LOSS CAP:
+      // In isolated margin, a single trade can NEVER lose more than its locked margin.
+      if (margin > 0 && pnlUSD < -margin) {
+        console.warn(`[PaperTrader] Isolated Margin Cap triggered for ${pos.asset} (${pos.id}): Clamped PnL from ${pnlUSD} to -${margin}`);
+        grossPnlUSD = -margin;
+        pnlUSD = -margin;
+      }
+
       const risk = Number(pos.riskUSD) || 0;
       rMultiple = risk > 0 ? +(pnlUSD / risk).toFixed(2) : 0;
       if (baseResult === 'MANUAL' || baseResult === 'CIRCUIT_BREAKER') {

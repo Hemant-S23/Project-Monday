@@ -4198,12 +4198,22 @@ html, body {
 
   .intel-deck-body {
     grid-template-columns: 1fr !important;
-    padding: 12px 14px 24px !important;
+    padding: 10px 12px 0 12px !important;
     gap: 12px !important;
     flex: 1 1 0% !important;
     min-height: 0 !important;
-    overflow-y: auto !important;
-    -webkit-overflow-scrolling: touch !important;
+    overflow: hidden !important;
+  }
+
+  .intel-col {
+    height: 100% !important;
+    min-height: 0 !important;
+  }
+
+  .intel-col-macro .news-list,
+  .intel-col-macro .macro-events-list,
+  .intel-col-pattern .hist-card {
+    padding-bottom: 14px !important;
   }
 
   .intel-deck-body.view-split {

@@ -30,6 +30,7 @@ class App {
     this.currentTimeframe = '1H';
     this.lastKnownState = null;
     this._isSyncingCloud = false;
+    this._filledSignalIds = new Set();
     this._boundOnMarketDataTick = (data) => this.onMarketDataTick(data);
     this.autoPilotEnabled = true;
     this._autoPilotSettings = {
@@ -1130,16 +1131,33 @@ class App {
           const settings = this.getAutoPilotSettings();
           for (const cs of cloudSignals) {
             if (this.paperTrader.openPositions.length >= settings.maxTrades) break;
+            if (this._filledSignalIds && this._filledSignalIds.has(cs.id)) continue;
+
             const alreadyOpen = this.paperTrader.openPositions.some(p => p.asset === cs.asset);
+            const localSig = this.signalEngine?.signals?.find(s => s.id === cs.id);
+            if (localSig && (localSig.inPortfolio || localSig.tradeId)) continue;
+
+            const csDir = (cs.direction || 'LONG').toUpperCase();
+            if (this.isAssetOnCooldown(cs.asset, csDir)) continue;
+            if (this.isSetupExhausted(cs.asset, csDir, Number(cs.entry_price), Number(cs.target_price))) continue;
+
+            // Never re-enter an asset+direction within 15 minutes of closing a trade on it (prevents open->cut->reopen loops)
+            const recentlyClosed = (this.paperTrader.trades || []).some(t =>
+              t.asset === cs.asset &&
+              (t.direction || '').toUpperCase() === csDir &&
+              (Date.now() - (t.closedAt || 0)) < 15 * 60 * 1000
+            );
+            if (recentlyClosed) continue;
+
             if (cs.status === 'SIGNAL_ACTIVE' && !alreadyOpen) {
               const adapter = this.getActiveAdapter();
               const curP = adapter ? adapter.getCurrentPrice(cs.asset) : Number(cs.entry_price);
-              const isLong = (cs.direction || 'LONG').toUpperCase() === 'LONG';
+              const isLong = csDir === 'LONG';
               const slP = Number(cs.stop_loss);
               const tpP = Number(cs.target_price);
               const inZone = isLong ? (curP > slP && curP < tpP) : (curP < slP && curP > tpP);
               if (inZone) {
-                this.handleAutoPilotSignalFill({
+                await this.handleAutoPilotSignalFill({
                   id: cs.id,
                   asset: cs.asset,
                   direction: cs.direction,
@@ -1543,8 +1561,9 @@ class App {
         // -------------------------------------------------------------
         // TRIGGER 1: Breaking Shock Catalyst / Event Risk Shield
         // -------------------------------------------------------------
+        const apSettings = this.getAutoPilotSettings ? this.getAutoPilotSettings() : {};
         const eventRisk = this.newsEngine.getOverallEventRisk(pos.asset, 'Crypto');
-        if (eventRisk && eventRisk.isShieldTriggered) {
+        if (apSettings.eventShieldEnabled !== false && eventRisk && eventRisk.isShieldTriggered && tradeAgeMs >= 30000) {
           if (currentR < 0.5) {
             triggerReason = 'SHIELD_EMERGENCY';
             triggerTitle = '🛡️ Shield Circuit Breaker Activated';
@@ -1910,15 +1929,36 @@ class App {
   async handleAutoPilotSignalFill(signal) {
     if (!signal || !this.autoPilotEnabled) return;
     const settings = this.getAutoPilotSettings();
+    const sigDir = (signal.direction || 'LONG').toUpperCase();
 
-    // Check max concurrent trades limit
+    // 1. Check max concurrent trades limit
     if (settings.maxTrades < 900 && this.paperTrader.openPositions.length >= settings.maxTrades) {
       console.warn(`[Auto-Pilot Fill] Max ${settings.maxTrades} trades already open. Skipping fill for ${signal.asset}.`);
       return;
     }
 
-    // Check duplicate position on same asset
+    // 2. Check duplicate position on same asset
     if (this.paperTrader.openPositions.some(p => p.asset === signal.asset)) {
+      return;
+    }
+
+    // 3. Signal already traded / exhausted / cooldown / recent-close lock (Prevents infinite open->cut->reopen loops)
+    if (signal.id && this._filledSignalIds && this._filledSignalIds.has(signal.id)) return;
+    if (signal.inPortfolio || signal.tradeId) return;
+    if (this.isAssetOnCooldown(signal.asset, sigDir)) return;
+    if (this.isSetupExhausted(signal.asset, sigDir, signal.entryPrice, signal.takeProfitPrice)) return;
+    const recentlyClosed = (this.paperTrader.trades || []).some(t =>
+      t.asset === signal.asset &&
+      (t.direction || '').toUpperCase() === sigDir &&
+      (Date.now() - (t.closedAt || 0)) < 15 * 60 * 1000
+    );
+    if (recentlyClosed) return;
+
+    // 4. Event Risk Shield Gatekeeper: NEVER open a trade if Shield would immediately cut it!
+    const eventRisk = this.newsEngine.getOverallEventRisk(signal.asset, 'Crypto');
+    if (settings.eventShieldEnabled && eventRisk && eventRisk.isShieldTriggered) {
+      console.log(`[Auto-Pilot Fill] Blocked ${signal.asset} ${sigDir}: Event Risk Shield active.`);
+      this.setAssetCooldown(signal.asset, sigDir, 5 * 60 * 1000);
       return;
     }
 
@@ -1931,10 +1971,15 @@ class App {
       : (signal.entryPrice >= 1 ? +rawPos.toFixed(4) : +rawPos.toFixed(2));
     const rr = Number(signal.riskReward) || 2.0;
 
+    // Lock before executing to prevent async race duplicates
+    if (signal.id && this._filledSignalIds) this._filledSignalIds.add(signal.id);
+    this.setAssetCooldown(signal.asset, sigDir, 5 * 60 * 1000);
+    this.markSetupExhausted(signal.asset, sigDir, signal.entryPrice, signal.takeProfitPrice, 30 * 60 * 1000);
+
     const trade = this.paperTrader.executePaperTrade({
       asset: signal.asset,
-      market: 'Crypto' || 'Crypto',
-      direction: signal.direction,
+      market: 'Crypto',
+      direction: sigDir,
       entry: signal.entryPrice,
       stopLoss: signal.stopLossPrice,
       target: signal.takeProfitPrice,
@@ -1948,14 +1993,21 @@ class App {
     });
 
     if (trade) {
+      trade.signalId = signal.id;
       signal.tradeId = trade.id;
       signal.inPortfolio = true;
+      const engineSig = this.signalEngine?.signals?.find(s => s.id === signal.id);
+      if (engineSig) {
+        engineSig.tradeId = trade.id;
+        engineSig.inPortfolio = true;
+        this.signalEngine.saveSignals();
+      }
       this.updateTradeJournalAndStats();
       this.ui.updateOpenPositions(this.paperTrader.openPositions);
       this.ui.updateHeaderAccountHUD(this.paperTrader.getLiveEquity());
       this.syncTradeToSupabase(trade).catch(() => { });
-      this.ui.showToast('🤖 Auto-Pilot Position Filled', `${signal.asset} ${signal.direction} Limit Order filled @ $${signal.entryPrice}!`, 'success');
-      this.voiceAssistant.speak(`Auto-pilot position filled for ${signal.asset} ${signal.direction}. Stoploss and target armed.`);
+      this.ui.showToast('🤖 Auto-Pilot Position Filled', `${signal.asset} ${sigDir} Limit Order filled @ $${signal.entryPrice}!`, 'success');
+      this.voiceAssistant.speak(`Auto-pilot position filled for ${signal.asset} ${sigDir}. Stoploss and target armed.`);
     }
   }
 

@@ -2313,12 +2313,12 @@
                 <label for="settings_autopilot_toggle" class="custom-switch-label"></label>
               </div>
             </div>
-            <div class="settings-field-row">
+            <div class="settings-field-row settings-row-stacked-mobile">
               <div class="settings-field-label-group">
                 <span class="settings-field-name">Risk Per Trade (% Wallet Equity)</span>
                 <span class="settings-field-desc">Maximum capital risked on any individual position setup.</span>
               </div>
-              <select id="settings_risk_per_trade" class="cal-select" style="width: 170px;">
+              <select id="settings_risk_per_trade" class="cal-select settings-control-select">
                 <option value="1">1.0% ($20 / trade)</option>
                 <option value="2" selected>2.0% ($40 / trade)</option>
                 <option value="3">3.0% ($60 / trade)</option>
@@ -2342,21 +2342,21 @@
             <div class="settings-card-header">
               <span class="settings-card-title"><i class="ph ph-wallet"></i> Capital & Data Synchronization</span>
             </div>
-            <div class="settings-field-row">
+            <div class="settings-field-row settings-row-stacked-mobile">
               <div class="settings-field-label-group">
                 <span class="settings-field-name">Supabase Cloud Database Sync</span>
                 <span class="settings-field-desc">Synchronize trade journal, settings, and performance across all your devices.</span>
               </div>
-              <button class="btn-secondary" id="settings_open_supabase_btn" type="button" style="padding: 6px 14px; font-size: 0.8rem;">
+              <button class="btn-secondary settings-action-btn" id="settings_open_supabase_btn" type="button">
                 <i class="ph ph-cloud-check"></i> Configure Cloud
               </button>
             </div>
-            <div class="settings-field-row">
+            <div class="settings-field-row settings-row-stacked-mobile">
               <div class="settings-field-label-group">
                 <span class="settings-field-name">Reset Paper Balance ($2,000 Baseline)</span>
                 <span class="settings-field-desc">Purge all simulated glitch trades and restore initial account equity to $2,000.</span>
               </div>
-              <button class="btn-purge-ledger" id="settings_reset_balance_btn" type="button" style="padding: 6px 14px; font-size: 0.8rem;">
+              <button class="btn-purge-ledger settings-action-btn" id="settings_reset_balance_btn" type="button">
                 <i class="ph-bold ph-arrow-counter-clockwise"></i> Reset to $2,000
               </button>
             </div>
@@ -2377,12 +2377,12 @@
                 <label for="settings_voice_speech_toggle" class="custom-switch-label"></label>
               </div>
             </div>
-            <div class="settings-field-row">
+            <div class="settings-field-row settings-row-stacked-mobile">
               <div class="settings-field-label-group">
                 <span class="settings-field-name">Voice Persona Accent</span>
                 <span class="settings-field-desc">Select conversational accent and vocal tone.</span>
               </div>
-              <select id="settings_voice_accent" class="cal-select" style="width: 190px;">
+              <select id="settings_voice_accent" class="cal-select settings-control-select">
                 <option value="IN_EN" selected>Indian English (Natural)</option>
                 <option value="US_EN">US English</option>
                 <option value="UK_EN">British English</option>

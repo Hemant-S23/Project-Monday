@@ -2488,6 +2488,31 @@ export class TerminalUI {
     if (!trayBody) return;
 
     const starred = this.getStarredAssets(market);
+    const liveMarketMap = new Map();
+    if (this.callbacks && typeof this.callbacks.onSearchCrypto === 'function') {
+      try {
+        const allItems = this.callbacks.onSearchCrypto('') || [];
+        allItems.forEach(item => {
+          const sym = (item.baseAsset || (item.symbol ? item.symbol.replace(/(\/USD|USDT|USD)$/, '') : '')).toUpperCase();
+          if (sym) liveMarketMap.set(sym, item);
+        });
+      } catch (e) {}
+    }
+
+    const formatWatchlistLiveHtml = (sym) => {
+      const m = liveMarketMap.get(sym.toUpperCase());
+      if (!m || !m.price) return '';
+      const p = Number(m.price);
+      const fmtP = p >= 1000 ? `$${p.toLocaleString('en-US', { maximumFractionDigits: 2 })}` : (p >= 1 ? `$${p.toFixed(2)}` : `$${p.toFixed(4)}`);
+      const chg = Number(m.changePercent || 0);
+      const isPos = chg >= 0;
+      return `
+        <span class="tray-asset-live">
+          <span class="tray-live-price">${fmtP}</span>
+          <span class="tray-live-chg ${isPos ? 'bullish' : 'bearish'}">${isPos ? '+' : ''}${chg.toFixed(2)}%</span>
+        </span>
+      `;
+    };
 
     let sections = [];
     if (true) {
@@ -2540,6 +2565,7 @@ export class TerminalUI {
                   <div class="tray-starred-card ${isActive ? 'active' : ''}">
                     <button class="tray-starred-select" data-asset="${sym}" type="button" title="View chart for ${sym}">
                       <span class="tray-asset-sym">${sym}</span>
+                      ${formatWatchlistLiveHtml(sym)}
                     </button>
                     <button class="tray-unstar-btn" data-asset="${sym}" type="button" title="Remove from Watchlist">
                       <i class="ph-fill ph-star"></i>
@@ -2562,8 +2588,11 @@ export class TerminalUI {
             return `
               <div class="tray-asset-card ${isActive ? 'active' : ''}">
                 <button class="tray-asset-btn" data-asset="${a.sym}" type="button" title="View chart for ${a.sym}">
-                  <span class="tray-asset-sym">${a.sym}</span>
-                  <span class="tray-asset-sub">${a.name}</span>
+                  <div class="tray-asset-id-col">
+                    <span class="tray-asset-sym">${a.sym}</span>
+                    <span class="tray-asset-sub">${a.name}</span>
+                  </div>
+                  ${formatWatchlistLiveHtml(a.sym)}
                 </button>
                 <button class="tray-star-btn ${isStarred ? 'starred' : ''}" data-asset="${a.sym}" type="button" title="${isStarred ? 'Remove from Watchlist' : 'Add to Watchlist'}">
                   <i class="${isStarred ? 'ph-fill ph-star text-gold' : 'ph ph-star'}"></i>

@@ -1147,7 +1147,7 @@ export class TerminalUI {
     }
     if (closeClearSignalsBtn) closeClearSignalsBtn.addEventListener('click', closeClearSignalsModal);
     if (cancelClearSignalsBtn) cancelClearSignalsBtn.addEventListener('click', closeClearSignalsModal);
-    if (backdropClearSignals) backdropClearSignalsBtn.addEventListener('click', closeClearSignalsModal);
+    if (backdropClearSignals) backdropClearSignals.addEventListener('click', closeClearSignalsModal);
 
     if (confirmClearSignalsBtn) {
       confirmClearSignalsBtn.addEventListener('click', async () => {

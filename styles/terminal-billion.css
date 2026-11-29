@@ -8418,6 +8418,15 @@ html, body {
   .saas-app-container {
     padding: 6px 6px 0 6px !important;
     gap: 6px !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    min-height: 0 !important;
+  }
+
+  #view_terminal.active {
+    contain: none !important;
+    transform: none !important;
   }
 
   /* Inline Terminal Sub-View Switcher (Universal 5-Col Grid — Zero Clipping on Any Screen) */
@@ -8581,11 +8590,29 @@ html, body {
     left: auto !important;
   }
 
+  #view_terminal .chart-viewport,
   #view_terminal #tv_chart_container {
-    height: 100% !important;
+    height: auto !important;
     min-height: 0 !important;
-    flex: 1 1 auto !important;
+    flex: 1 1 0% !important;
     width: 100% !important;
+    position: relative !important;
+    pointer-events: auto !important;
+    touch-action: pan-x pan-y pinch-zoom !important;
+    overscroll-behavior: contain !important;
+  }
+
+  #view_terminal #tv_chart_container .tradingview-widget-container,
+  #view_terminal #tv_chart_container .tradingview-widget-container__widget,
+  #view_terminal #tv_chart_container iframe {
+    width: 100% !important;
+    height: 100% !important;
+    pointer-events: auto !important;
+    touch-action: pan-x pan-y pinch-zoom !important;
+  }
+
+  #view_terminal .chart-intelligence-bar {
+    display: none !important;
   }
 
   .saas-mobile-bottom-bar {
@@ -8641,7 +8668,9 @@ html, body {
   }
 
   .saas-main-viewport {
-    padding-bottom: 74px !important;
+    padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
+    min-height: 0 !important;
+    box-sizing: border-box !important;
   }
 
   .positions-page-container,

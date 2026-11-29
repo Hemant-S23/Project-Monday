@@ -7822,10 +7822,34 @@ html, body {
   background: rgba(255, 255, 255, 0.03) !important;
 }
 
-/* Reset Confirmation Modal */
+/* Reset Confirmation Modal (Centered, Minimalistic & Highest Layer) */
+.reset-confirm-modal.open {
+  display: flex !important;
+  position: fixed !important;
+  inset: 0 !important;
+  align-items: center !important;
+  justify-content: center !important;
+  z-index: 99999 !important;
+  padding: 16px !important;
+}
+
+.reset-confirm-modal .modal-backdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  background: rgba(3, 7, 18, 0.72) !important;
+  backdrop-filter: blur(16px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(160%) !important;
+  z-index: 1 !important;
+}
+
 .reset-confirm-card {
-  max-width: 440px !important;
-  padding: 32px 28px !important;
+  position: relative !important;
+  z-index: 2 !important;
+  width: min(400px, calc(100vw - 32px)) !important;
+  max-width: 400px !important;
+  border-radius: 20px !important;
+  margin: auto !important;
+  padding: 28px 24px !important;
   text-align: center !important;
   display: flex !important;
   flex-direction: column !important;

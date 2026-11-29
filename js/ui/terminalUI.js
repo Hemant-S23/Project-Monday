@@ -1114,10 +1114,44 @@ export class TerminalUI {
     }
 
     const clearAllSignalsBtn = document.getElementById('signals_clear_all_btn');
+    const clearSignalsModal = document.getElementById('modal_clear_signals_confirm');
+    const closeClearSignalsBtn = document.getElementById('close_clear_signals_confirm_btn');
+    const cancelClearSignalsBtn = document.getElementById('btn_cancel_clear_signals');
+    const backdropClearSignals = document.getElementById('backdrop_clear_signals_confirm');
+    const confirmClearSignalsBtn = document.getElementById('btn_confirm_clear_signals');
+
+    const openClearSignalsModal = (e) => {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      if (clearSignalsModal) {
+        clearSignalsModal.style.display = 'flex';
+        clearSignalsModal.classList.add('open');
+      }
+    };
+
+    const closeClearSignalsModal = (e) => {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      if (clearSignalsModal) {
+        clearSignalsModal.classList.remove('open');
+        clearSignalsModal.style.display = 'none';
+      }
+    };
+
     if (clearAllSignalsBtn) {
-      clearAllSignalsBtn.addEventListener('click', async () => {
-        const confirmed = window.confirm('Clear ALL Alpha Signals (Pending, Active, Completed & Expired)?\n\nThis will reset the Alpha Radar desk to a clean slate.');
-        if (!confirmed) return;
+      clearAllSignalsBtn.addEventListener('click', openClearSignalsModal);
+    }
+    if (closeClearSignalsBtn) closeClearSignalsBtn.addEventListener('click', closeClearSignalsModal);
+    if (cancelClearSignalsBtn) cancelClearSignalsBtn.addEventListener('click', closeClearSignalsModal);
+    if (backdropClearSignals) backdropClearSignalsBtn.addEventListener('click', closeClearSignalsModal);
+
+    if (confirmClearSignalsBtn) {
+      confirmClearSignalsBtn.addEventListener('click', async () => {
+        closeClearSignalsModal();
         if (this.callbacks.onClearAllSignals) {
           await this.callbacks.onClearAllSignals();
           this.renderSignalsPage();

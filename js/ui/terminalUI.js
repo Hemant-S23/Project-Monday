@@ -586,17 +586,95 @@ export class TerminalUI {
     if (watchlistSearchInput) {
       watchlistSearchInput.addEventListener('input', (e) => {
         const query = e.target.value.trim().toLowerCase();
-        const cards = document.querySelectorAll('#watchlist_tray_body .tray-asset-card');
+        const trayBody = document.getElementById('watchlist_tray_body');
+        if (!trayBody) return;
+
+        // Remove any previous dynamic search results section
+        const prevDyn = trayBody.querySelector('.tray-dynamic-search-section');
+        if (prevDyn) prevDyn.remove();
+
+        const cards = trayBody.querySelectorAll('.tray-starred-card, .tray-asset-card');
+        const matchedSyms = new Set();
         cards.forEach(card => {
-          const sym = (card.querySelector('.tray-asset-sym')?.textContent || '').toLowerCase();
-          const sub = (card.querySelector('.tray-asset-sub')?.textContent || '').toLowerCase();
+          const sym = (card.querySelector('.tray-asset-sym')?.textContent || '').trim().toLowerCase();
+          const sub = (card.querySelector('.tray-asset-sub')?.textContent || '').trim().toLowerCase();
           const match = !query || sym.includes(query) || sub.includes(query);
           card.style.display = match ? '' : 'none';
+          if (match && sym) matchedSyms.add(sym.toUpperCase());
         });
-        document.querySelectorAll('#watchlist_tray_body .tray-section').forEach(sec => {
-          const visible = sec.querySelectorAll('.tray-asset-card:not([style*="display: none"])');
+
+        trayBody.querySelectorAll('.tray-section').forEach(sec => {
+          const visible = sec.querySelectorAll('.tray-starred-card:not([style*="display: none"]), .tray-asset-card:not([style*="display: none"])');
           sec.style.display = visible.length > 0 ? '' : 'none';
         });
+
+        // Also search full market universe (300+ coins) for any coin not already shown above
+        if (query && this.callbacks && typeof this.callbacks.onSearchCrypto === 'function') {
+          const extraMatches = (this.callbacks.onSearchCrypto(query) || []).filter(m => {
+            const sym = (m.baseAsset || (m.symbol ? m.symbol.replace(/(\/USD|USDT|USD)$/, '') : '')).toUpperCase();
+            return sym && !matchedSyms.has(sym);
+          }).slice(0, 15);
+
+          if (extraMatches.length > 0) {
+            const dynSec = document.createElement('div');
+            dynSec.className = 'tray-section tray-dynamic-search-section';
+            dynSec.innerHTML = `
+              <span class="tray-section-title"><i class="ph ph-magnifying-glass"></i> Market Matches (${extraMatches.length})</span>
+              <div class="tray-pill-grid">
+                ${extraMatches.map(m => {
+                  const sym = (m.baseAsset || (m.symbol ? m.symbol.replace(/(\/USD|USDT|USD)$/, '') : '')).toUpperCase();
+                  const isStarred = this.isStarred(sym, this.currentMarket);
+                  const isActive = sym === (this.currentAsset || '').toUpperCase().replace(/(\/USD|USDT|USD)$/, '');
+                  const p = Number(m.price || 0);
+                  const fmtP = p >= 1000
+                    ? `$${p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                    : (p >= 1 ? `$${p.toFixed(2)}` : (p >= 0.01 ? `$${p.toFixed(4)}` : (p > 0 ? `$${p.toFixed(6)}` : '--')));
+                  const chg = Number(m.changePercent || 0);
+                  const isPos = chg >= 0;
+                  return `
+                    <div class="tray-asset-card ${isActive ? 'active' : ''}">
+                      <button class="tray-asset-btn" data-asset="${sym}" type="button" title="View chart for ${sym}">
+                        <div class="tray-asset-id-col">
+                          <span class="tray-asset-sym">${sym}</span>
+                          <span class="tray-asset-sub">${m.name || `${sym}/USD`}</span>
+                        </div>
+                        <span class="tray-asset-live" data-watchlist-live="${sym}">
+                          <span class="tray-live-price">${fmtP}</span>
+                          ${p > 0 ? `<span class="tray-live-chg ${isPos ? 'bullish' : 'bearish'}">${isPos ? '+' : ''}${chg.toFixed(2)}%</span>` : ''}
+                        </span>
+                      </button>
+                      <button class="tray-star-btn ${isStarred ? 'starred' : ''}" data-asset="${sym}" type="button" title="${isStarred ? 'Remove from Watchlist' : 'Add to Watchlist'}">
+                        <i class="${isStarred ? 'ph-fill ph-star text-gold' : 'ph ph-star'}"></i>
+                      </button>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `;
+            trayBody.appendChild(dynSec);
+
+            dynSec.querySelectorAll('.tray-asset-btn').forEach(btn => {
+              btn.addEventListener('click', (ev) => {
+                const asset = ev.currentTarget.dataset.asset;
+                if (this.callbacks.onAssetChange) this.callbacks.onAssetChange(asset);
+                this.setActiveWatchlistAsset(asset);
+                if (watchlistTrayWrapper) watchlistTrayWrapper.classList.remove('open');
+                if (watchlistTrayPopover) watchlistTrayPopover.classList.remove('active');
+              });
+            });
+            dynSec.querySelectorAll('.tray-star-btn').forEach(btn => {
+              btn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                const asset = btn.dataset.asset;
+                this.toggleStar(asset, this.currentMarket);
+              });
+            });
+            if (typeof this.callbacks.onWarmWatchlistAssets === 'function') {
+              const syms = extraMatches.map(m => (m.baseAsset || '').toUpperCase()).filter(Boolean);
+              this.callbacks.onWarmWatchlistAssets(syms).catch(() => {});
+            }
+          }
+        }
       });
     }
 

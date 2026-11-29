@@ -184,8 +184,9 @@ export class PaperTrader {
     const closedList = [];
 
     this.openPositions.forEach(pos => {
-      const livePrice = currentPrices[pos.asset];
-      if (!livePrice) return;
+      const livePrice = Number(currentPrices[pos.asset]);
+      if (!livePrice || !isFinite(livePrice) || livePrice <= 0) return;
+      if (pos.entry > 0 && (livePrice > pos.entry * 3 || livePrice < pos.entry * 0.25)) return;
 
       pos.currentPrice = livePrice;
       const isLong = pos.direction === 'LONG';
@@ -194,7 +195,9 @@ export class PaperTrader {
       const priceDelta = isLong ? (livePrice - pos.entry) : (pos.entry - livePrice);
       const posSize = Number(pos.positionSize) || 0;
       const notional = Number(pos.notionalUSD) || +(pos.entry * posSize).toFixed(2) || 0;
-      const grossPnl = +(priceDelta * posSize).toFixed(2) || 0;
+      const margin = Number(pos.marginUSD) || +(notional / (Number(pos.leverage) || 20)).toFixed(2) || 0;
+      let grossPnl = +(priceDelta * posSize).toFixed(2) || 0;
+      if (margin > 0 && grossPnl < -margin) grossPnl = -margin;
       const estExitFee = +(livePrice * posSize * DELTA_FEE_RATES.TAKER).toFixed(2) || 0;
       const entryFee = Number(pos.entryFeeUSD) || +(notional * DELTA_FEE_RATES.TAKER).toFixed(2) || 0;
       const brokerageFee = +(entryFee + estExitFee).toFixed(2);
@@ -612,14 +615,20 @@ export class PaperTrader {
     }
 
     this.openPositions.forEach(pos => {
-      const livePrice = Number(currentPrices[pos.asset] || pos.currentPrice || pos.entry || 0);
+      const entryP = Number(pos.entry) || 0;
+      let livePrice = Number(currentPrices[pos.asset] || pos.currentPrice || entryP || 0);
+      if (entryP > 0 && (!isFinite(livePrice) || livePrice <= 0 || livePrice > entryP * 3 || livePrice < entryP * 0.25)) {
+        livePrice = Number(pos.currentPrice || entryP);
+      }
       pos.currentPrice = livePrice;
       const isLong = (pos.direction || 'LONG').toUpperCase() === 'LONG';
-      const entryP = Number(pos.entry) || livePrice;
-      const priceDelta = isLong ? (livePrice - entryP) : (entryP - livePrice);
+      const safeEntry = entryP || livePrice;
+      const priceDelta = isLong ? (livePrice - safeEntry) : (safeEntry - livePrice);
       const posSize = Number(pos.positionSize) || 0;
-      const notional = Number(pos.notionalUSD) || +(entryP * posSize).toFixed(2) || 0;
-      const grossPnl = +(priceDelta * posSize).toFixed(2) || 0;
+      const notional = Number(pos.notionalUSD) || +(safeEntry * posSize).toFixed(2) || 0;
+      const margin = Number(pos.marginUSD) || +(notional / (Number(pos.leverage) || 20)).toFixed(2) || 0;
+      let grossPnl = +(priceDelta * posSize).toFixed(2) || 0;
+      if (margin > 0 && grossPnl < -margin) grossPnl = -margin;
       const estExitFee = +(livePrice * posSize * DELTA_FEE_RATES.TAKER).toFixed(2) || 0;
       const entryFee = Number(pos.entryFeeUSD) || +(notional * DELTA_FEE_RATES.TAKER).toFixed(2) || 0;
       const brokerage = +( entryFee + estExitFee ).toFixed(2);
@@ -633,7 +642,6 @@ export class PaperTrader {
       pos.unrealizedNetPnlUSD = isNaN(netPnl) ? 0 : netPnl;
       const risk = Number(pos.riskUSD) || 0;
       pos.unrealizedR = risk > 0 ? +(grossPnl / risk).toFixed(2) : 0;
-      const margin = Number(pos.marginUSD) || 0;
       pos.roePercent = margin > 0 ? +((grossPnl / margin) * 100).toFixed(1) : 0;
 
       unrealizedGrossPnlUSD += (isNaN(grossPnl) ? 0 : grossPnl);

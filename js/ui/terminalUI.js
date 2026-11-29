@@ -1113,6 +1113,19 @@ export class TerminalUI {
       });
     }
 
+    const clearAllSignalsBtn = document.getElementById('signals_clear_all_btn');
+    if (clearAllSignalsBtn) {
+      clearAllSignalsBtn.addEventListener('click', async () => {
+        const confirmed = window.confirm('Clear ALL Alpha Signals (Pending, Active, Completed & Expired)?\n\nThis will reset the Alpha Radar desk to a clean slate.');
+        if (!confirmed) return;
+        if (this.callbacks.onClearAllSignals) {
+          await this.callbacks.onClearAllSignals();
+          this.renderSignalsPage();
+          this.showToast('🧹 All Alpha Signals Cleared', 'Signal desk reset to a clean slate (local & cloud synced).', 'info');
+        }
+      });
+    }
+
     const alphaTfToggle = document.getElementById('alpha_timeframe_toggle');
     if (alphaTfToggle) {
       alphaTfToggle.querySelectorAll('.alpha-tf-btn').forEach(btn => {

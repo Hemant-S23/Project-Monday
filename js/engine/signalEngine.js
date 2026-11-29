@@ -62,6 +62,12 @@ export class SignalEngine {
     this.saveSignals();
   }
 
+  clearAllSignals(timestamp = Date.now()) {
+    this.signals = [];
+    this.saveSignals();
+    this.setArchivedClearedAt(timestamp);
+  }
+
   setOnSignalFill(callback) {
     this.onSignalFillCallback = callback;
   }

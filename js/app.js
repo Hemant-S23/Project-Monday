@@ -197,6 +197,29 @@ class App {
           }
         } catch (e) { }
       },
+      onClearAllSignals: async () => {
+        const now = Date.now();
+        this.signalEngine.clearAllSignals(now);
+        this.pushSettingsToCloud().catch(() => { });
+        this.ui.updateSignalsBadge(0);
+
+        try {
+          const cfg = window.MONDAY_SUPABASE_CONFIG;
+          if (cfg && cfg.url && cfg.anonKey) {
+            const token = (this.authManager && typeof this.authManager.getAuthToken === 'function')
+              ? await this.authManager.getAuthToken()
+              : cfg.anonKey;
+            await fetch(`${cfg.url}/rest/v1/paper_trades?or=(id.like.SIG-*,status.like.SIGNAL_*)`, {
+              method: 'DELETE',
+              headers: {
+                'apikey': cfg.anonKey,
+                'Authorization': `Bearer ${token || cfg.anonKey}`
+              }
+            });
+            console.log('[Signals Cloud Purge] All Alpha Signals deleted from Supabase Cloud.');
+          }
+        } catch (e) { }
+      },
       onSignalsPageOpen: () => {
         if (this.signalEngine && this.cryptoAdapter) {
           this.signalEngine.auditDowntimeSignals(this.cryptoAdapter).then(res => {

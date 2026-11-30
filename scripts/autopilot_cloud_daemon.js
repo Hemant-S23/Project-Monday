@@ -27,11 +27,12 @@ const headers = {
 
 async function fetchJson(url, opts = {}) {
   const res = await fetch(url, opts);
+  const txt = await res.text().catch(() => '');
   if (!res.ok) {
-    const txt = await res.text().catch(() => '');
     throw new Error(`HTTP ${res.status} on ${url}: ${txt.slice(0, 200)}`);
   }
-  return res.json();
+  if (!txt) return null;
+  try { return JSON.parse(txt); } catch (e) { return null; }
 }
 
 async function getLivePriceAnd5MCandles(asset) {

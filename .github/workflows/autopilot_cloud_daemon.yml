@@ -4,6 +4,10 @@ on:
   schedule:
     # Runs every 5 minutes, 24/7 even when all browsers are closed
     - cron: '*/5 * * * *'
+  push:
+    paths:
+      - 'scripts/autopilot_cloud_daemon.js'
+      - '.github/workflows/autopilot_cloud_daemon.yml'
   workflow_dispatch:
 
 concurrency:

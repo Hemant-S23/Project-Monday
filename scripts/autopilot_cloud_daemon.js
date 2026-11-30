@@ -13,15 +13,16 @@
 
 import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
-const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-const ANON_KEY = process.env.SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im56dm5qZm9ndnd2Z2pnYnFxc3h5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE2Mjc2NTAsImV4cCI6MjEwNzIwMzY1MH0._1SPrzenFcZOB7pM0FsO0Nc82DUmTJP74LWGZp6b7wU';
+const SUPABASE_URL = (process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co').trim();
+const SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const ANON_KEY = (process.env.SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im56dm5qZm9ndnd2Z2pnYnFxc3h5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE2Mjc2NTAsImV4cCI6MjEwNzIwMzY1MH0._1SPrzenFcZOB7pM0FsO0Nc82DUmTJP74LWGZp6b7wU').trim();
 const AUTH_KEY = SERVICE_KEY || ANON_KEY;
 
+// New sb_secret_ keys must only be sent via 'apikey' header (not Bearer JWT)
 const headers = {
   'apikey': AUTH_KEY,
-  'Authorization': `Bearer ${AUTH_KEY}`,
-  'Content-Type': 'application/json'
+  'Content-Type': 'application/json',
+  ...(AUTH_KEY.startsWith('sb_') ? {} : { 'Authorization': `Bearer ${AUTH_KEY}` })
 };
 
 async function fetchJson(url, opts = {}) {

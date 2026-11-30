@@ -1312,6 +1312,9 @@ class App {
         this.ui.updateOpenPositions(this.paperTrader.openPositions);
         const liveMetrics = this.paperTrader.getLiveEquity(currentPrices);
         this.ui.updateHeaderAccountHUD(liveMetrics);
+        if (this.ui.currentSaaSPage === 'signals' && typeof this.ui.updateSignalLivePrices === 'function') {
+          this.ui.updateSignalLivePrices(currentPrices);
+        }
       });
     }
   }

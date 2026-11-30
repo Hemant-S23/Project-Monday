@@ -3977,6 +3977,76 @@ export class TerminalUI {
     }
   }
 
+  computeSignalLiveState(sig, livePrice) {
+    const p = Number(livePrice);
+    if (!p || !isFinite(p) || p <= 0) {
+      return { stateClass: 'is-muted', priceText: '--', simText: 'Syncing...' };
+    }
+    const priceText = this.formatPrice(p, '$');
+    const entry = Number(sig.entryPrice);
+    const sl = Number(sig.stopLossPrice);
+    const isLong = (sig.direction || 'LONG').toUpperCase() === 'LONG';
+    const status = sig.status;
+
+    if (status === 'ACTIVE') {
+      const riskDist = Math.abs(entry - sl) || (entry * 0.01) || 1;
+      const rawR = (isLong ? (p - entry) : (entry - p)) / riskDist;
+      const inProfit = rawR >= 0;
+      const rFormatted = `${inProfit ? '+' : ''}${rawR.toFixed(2)}R`;
+      return {
+        stateClass: inProfit ? 'in-profit' : 'in-loss',
+        priceText,
+        simText: `${inProfit ? 'In Profit' : 'In Loss'} ${rFormatted}`
+      };
+    }
+
+    if (status === 'PENDING' && entry > 0) {
+      const pctAway = (Math.abs(p - entry) / entry) * 100;
+      return {
+        stateClass: 'pending-watch',
+        priceText,
+        simText: `${pctAway.toFixed(2)}% to Entry`
+      };
+    }
+
+    const realized = Number(sig.realizedR || 0);
+    return {
+      stateClass: 'is-muted',
+      priceText,
+      simText: status === 'TP_HIT' ? `Realized +${Math.abs(realized || 2).toFixed(1)}R` : (status === 'SL_HIT' ? 'Stopped -1.0R' : 'Archived')
+    };
+  }
+
+  updateSignalLivePrices(priceMap = null) {
+    const grid = document.getElementById('signals_grid');
+    if (!grid) return;
+    grid.querySelectorAll('[data-signal-live-id]').forEach(el => {
+      const asset = el.getAttribute('data-asset');
+      if (!asset) return;
+      let liveP = priceMap && priceMap[asset] ? Number(priceMap[asset]) : 0;
+      if ((!liveP || liveP <= 0) && this.callbacks && typeof this.callbacks.onGetAssetSnapshot === 'function') {
+        const snap = this.callbacks.onGetAssetSnapshot(asset);
+        if (snap && snap.price > 0) liveP = Number(snap.price);
+      }
+      if (!liveP || liveP <= 0) return;
+
+      const info = this.computeSignalLiveState({
+        direction: el.getAttribute('data-dir'),
+        entryPrice: el.getAttribute('data-entry'),
+        stopLossPrice: el.getAttribute('data-sl'),
+        status: el.getAttribute('data-status'),
+        realizedR: el.getAttribute('data-realized')
+      }, liveP);
+
+      el.classList.remove('in-profit', 'in-loss', 'pending-watch', 'is-muted');
+      el.classList.add(info.stateClass);
+      const priceEl = el.querySelector('.signal-live-price');
+      const simEl = el.querySelector('.signal-live-sim');
+      if (priceEl && priceEl.textContent !== info.priceText) priceEl.textContent = info.priceText;
+      if (simEl && simEl.textContent !== info.simText) simEl.textContent = info.simText;
+    });
+  }
+
   updateSignalsBadge(count = 0) {
     const navBadge = document.getElementById('saas_signals_badge');
     const headerPill = document.getElementById('header_signals_count');
@@ -4168,7 +4238,7 @@ export class TerminalUI {
           timingPillText = '⚡ Live In Portfolio';
         } else {
           statusLabel = '⚡ LIMIT TRIGGERED';
-          timingPillText = '🎯 Limit Triggered';
+          timingPillText = 'In Play';
         }
       } else if (s.status === 'TP_HIT') {
         statusClass = 'tp';
@@ -4201,6 +4271,13 @@ export class TerminalUI {
         </div>
       `).join('');
 
+      // Live Market Price & Simulated "What-If" P/L State
+      const snap = (this.callbacks && typeof this.callbacks.onGetAssetSnapshot === 'function')
+        ? this.callbacks.onGetAssetSnapshot(s.asset)
+        : null;
+      const liveP = snap && snap.price > 0 ? Number(snap.price) : 0;
+      const liveInfo = this.computeSignalLiveState(s, liveP);
+
       return `
         <div class="signal-card status-${statusClass}" id="card_${s.id}" data-id="${s.id}">
           <div class="signal-card-top">
@@ -4210,6 +4287,15 @@ export class TerminalUI {
               <span style="font-size: 0.65rem; color: #38bdf8; background: rgba(56, 189, 248, 0.1); padding: 2px 6px; border-radius: 4px; font-weight: 700;">${s.confluenceScore}%</span>
             </div>
             <span class="signal-status-badge ${statusClass}">${statusLabel}</span>
+          </div>
+
+          <div class="signal-live-ribbon ${liveInfo.stateClass}" data-signal-live-id="${s.id}" data-asset="${s.asset}" data-dir="${s.direction}" data-entry="${s.entryPrice}" data-sl="${s.stopLossPrice}" data-status="${s.status}" data-realized="${s.realizedR || s.riskReward || 0}">
+            <span class="signal-live-left">
+              <span class="signal-live-dot"></span>
+              <span class="signal-live-lbl">${s.status === 'PENDING' ? 'LIVE' : 'MARK'}</span>
+              <span class="signal-live-price">${liveInfo.priceText}</span>
+            </span>
+            <span class="signal-live-sim">${liveInfo.simText}</span>
           </div>
 
           <div class="signal-timing-bar">

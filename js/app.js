@@ -1028,6 +1028,20 @@ class App {
           continue;
         }
 
+        // Anomaly Guard 4: Fake seed-price (e.g. $1.25 fallback) or over-loss circuit breaker glitch trades
+        const isCircuitExit = ['STRUCTURAL_INVALIDATION', 'SHIELD_EMERGENCY', 'BENCHMARK_COLLAPSE'].includes(parsedMeta.exitReason);
+        if (isCircuitExit && exitPrice !== null) {
+          const entryP = Number(ct.entry_price) || 0;
+          const dummySeedSet = new Set([1.25, 77800, 2550, 155, 28.5, 12.18, 0.142, 5.15, 2.05, 0.58, 0.355, 595, 4.25, 71.5, 345, 9.85, 7.9, 8.35, 3.65, 158, 0.135, 5.65, 21.4, 5.1, 1.38, 1.62, 0.0000105, 0.0000185, 4.85, 0.24, 0.19, 0.42, 1520, 0.185, 0.46, 42.5]);
+          const isFakeSeedExit = dummySeedSet.has(exitPrice) && entryP > 0 && Math.abs(entryP - exitPrice) / entryP > 0.015;
+          const isOverLossCircuit = rMultiple < -1.05;
+          if (isFakeSeedExit || isOverLossCircuit) {
+            console.warn(`[Cloud Sanitizer] Purging fake-price/over-loss circuit trade ${ct.id} (${ct.asset}): exit=${exitPrice}, pnl=${pnlUSD}, R=${rMultiple}`);
+            corruptedIdsToDelete.push(ct.id);
+            continue;
+          }
+        }
+
         // Anomaly Guard 2: Over-loss / Double-SL circuit-breaker glitch (loss > 1.15x planned SL + fees)
         let wasHealed = false;
         const maxLossFloor = +(safeRisk * 1.15 + fee).toFixed(2);
@@ -1576,6 +1590,11 @@ class App {
         const stillOpen = this.paperTrader.openPositions.some(p => p.id === pos.id);
         if (!stillOpen) continue;
 
+        // Never run circuit breakers on unverified fallback/seed prices (e.g. $1.25)
+        if (typeof adapter.hasLivePrice === 'function' && !adapter.hasLivePrice(pos.asset)) {
+          continue;
+        }
+
         const livePrice = adapter.getCurrentPrice(pos.asset) || pos.currentPrice || pos.entry;
         if (!livePrice || !isFinite(livePrice) || livePrice <= 0) continue;
         // Sanity Guard: ignore corrupted/stale fallback price spikes (>3x or <0.25x entry)
@@ -1635,9 +1654,11 @@ class App {
 
         // -------------------------------------------------------------
         // TRIGGER 3: Confirmed Structural Shift (MSS Invalidation)
-        // Requires trade maturity (>45s) and adverse drawdown (currentR <= -0.35)
+        // Requires trade maturity (>45s), live 5M candles (non-synthetic), and bounded drawdown (-0.35R to -0.92R)
         // -------------------------------------------------------------
-        if (!triggerReason && currentR <= -0.35 && tradeAgeMs >= 45000) {
+        const isSynthetic5M = adapter.cache?.[pos.asset]?.syntheticFlags?.['5M'] === true;
+        const priceMovePct = pos.entry > 0 ? Math.abs(livePrice - pos.entry) / pos.entry : 0;
+        if (!triggerReason && !isSynthetic5M && priceMovePct <= 0.20 && currentR <= -0.35 && currentR >= -0.92 && tradeAgeMs >= 45000) {
           try {
             const candles5M = await adapter.getHistoricalCandles(pos.asset, '5M');
             if (candles5M && candles5M.length >= 20) {

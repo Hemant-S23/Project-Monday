@@ -166,6 +166,7 @@ export class CryptoAdapter extends MarketAdapter {
             symbol: `${base}/USD`,
             rawSymbol: item.id,
             price: defaultP,
+            isLivePrice: !!(this.cache[base]?.isLivePrice || existing?.isLivePrice),
             changePercent: defaultChg,
             high24h: defaultP * 1.025,
             low24h: defaultP * 0.975,
@@ -229,6 +230,7 @@ export class CryptoAdapter extends MarketAdapter {
       const marketMeta = this.allMarkets.find(m => m.baseAsset === asset);
       this.cache[asset] = {
         price: marketMeta && marketMeta.price > 0 ? marketMeta.price : this.getDefaultAssetPrice(asset),
+        isLivePrice: !!(marketMeta && marketMeta.isLivePrice && marketMeta.price > 0),
         high24h: marketMeta ? marketMeta.high24h : 105,
         low24h: marketMeta ? marketMeta.low24h : 95,
         changePercent: marketMeta ? marketMeta.changePercent : 0,
@@ -276,7 +278,10 @@ export class CryptoAdapter extends MarketAdapter {
         const changePercent = open > 0 ? ((last - open) / open) * 100 : 0;
 
         if (this.cache[asset]) {
-          if (last > 0) this.cache[asset].price = last;
+          if (last > 0) {
+            this.cache[asset].price = last;
+            this.cache[asset].isLivePrice = true;
+          }
           this.cache[asset].high24h = high > 0 ? high : (last * 1.02);
           this.cache[asset].low24h = low > 0 ? low : (last * 0.98);
           this.cache[asset].changePercent = changePercent;
@@ -324,6 +329,7 @@ export class CryptoAdapter extends MarketAdapter {
       this.cache[asset].syntheticFlags[timeframe] = false;
       if (candles.length > 0) {
         this.cache[asset].price = candles[candles.length - 1].close;
+        this.cache[asset].isLivePrice = true;
       }
       return candles;
     } catch (err) {
@@ -402,6 +408,7 @@ export class CryptoAdapter extends MarketAdapter {
             if (!this.cache[asset]) {
               this.cache[asset] = {
                 price,
+                isLivePrice: true,
                 high24h,
                 low24h,
                 changePercent,
@@ -412,6 +419,7 @@ export class CryptoAdapter extends MarketAdapter {
               };
             } else {
               this.cache[asset].price = price;
+              this.cache[asset].isLivePrice = true;
               this.cache[asset].high24h = high24h;
               this.cache[asset].low24h = low24h;
               this.cache[asset].changePercent = changePercent;
@@ -423,6 +431,7 @@ export class CryptoAdapter extends MarketAdapter {
             const marketItem = this.allMarkets.find(m => m.baseAsset === asset);
             if (marketItem) {
               marketItem.price = price;
+              marketItem.isLivePrice = true;
               marketItem.changePercent = changePercent;
               marketItem.high24h = high24h;
               marketItem.low24h = low24h;
@@ -502,7 +511,7 @@ export class CryptoAdapter extends MarketAdapter {
       if (!this.isWsConnected) {
         const assets = Array.from(new Set(['BTC', 'ETH', 'SOL', ...Array.from(this.subscribers.keys())]));
         for (const asset of assets) {
-          if (!this.cache[asset]) continue;
+          if (!this.cache[asset] || !this.cache[asset].isLivePrice) continue;
           const current = this.cache[asset].price || (asset === 'BTC' ? 82960 : asset === 'SOL' ? 150 : 1);
           const jitter = (Math.random() - 0.495) * (current * 0.0003);
           const newPrice = +(current + jitter);
@@ -542,6 +551,12 @@ export class CryptoAdapter extends MarketAdapter {
       await this.refreshCandles(asset, timeframe);
     }
     return this.cache[asset]?.[timeframe] || [];
+  }
+
+  hasLivePrice(asset) {
+    if (this.cache[asset]?.isLivePrice && this.cache[asset]?.price > 0) return true;
+    const meta = this.allMarkets.find(m => m.baseAsset === asset);
+    return !!(meta?.isLivePrice && meta?.price > 0);
   }
 
   getCurrentPrice(asset) {

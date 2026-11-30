@@ -202,7 +202,6 @@ async function main() {
           exit_price: exitPrice,
           pnl_usd: netPnl,
           r_multiple: rMultiple,
-          closed_at: new Date(now).toISOString(),
           strategy: JSON.stringify(meta)
         })
       });
@@ -214,6 +213,9 @@ async function main() {
       if (meta.signalId) {
         const sigRows = await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.${encodeURIComponent(meta.signalId)}&select=*`, { headers });
         if (sigRows[0]) {
+          let sigMeta = {};
+          try { sigMeta = JSON.parse(sigRows[0].strategy || '{}'); } catch (e) {}
+          sigMeta.closedAt = now;
           await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.${encodeURIComponent(meta.signalId)}`, {
             method: 'PATCH',
             headers,
@@ -221,7 +223,7 @@ async function main() {
               status: exitResult === 'WIN' ? 'SIGNAL_TP_HIT' : 'SIGNAL_SL_HIT',
               result: exitResult,
               r_multiple: rMultiple,
-              closed_at: new Date(now).toISOString()
+              strategy: JSON.stringify(sigMeta)
             })
           });
         }

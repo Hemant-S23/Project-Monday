@@ -8697,8 +8697,8 @@ html, body {
     width: 100% !important;
     position: relative !important;
     pointer-events: auto !important;
-    touch-action: pan-x pan-y pinch-zoom !important;
-    overscroll-behavior: contain !important;
+    touch-action: none !important;
+    overscroll-behavior: none !important;
   }
 
   #view_terminal #tv_chart_container .tradingview-widget-container,
@@ -8707,7 +8707,8 @@ html, body {
     width: 100% !important;
     height: 100% !important;
     pointer-events: auto !important;
-    touch-action: pan-x pan-y pinch-zoom !important;
+    touch-action: none !important;
+    overscroll-behavior: none !important;
   }
 
   #view_terminal .chart-intelligence-bar {

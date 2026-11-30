@@ -1594,8 +1594,8 @@ export class TerminalUI {
     if (dOpenAutopilotSettings) {
       dOpenAutopilotSettings.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (mobileDrawer) mobileDrawer.classList.remove('open');
-        if (mobileDrawerBackdrop) mobileDrawerBackdrop.classList.remove('open');
+        document.getElementById('mobile_drawer')?.classList.remove('open');
+        document.getElementById('mobile_drawer_backdrop')?.classList.remove('open');
         if (typeof window.openAutopilotSettings === 'function') {
           window.openAutopilotSettings(e);
         }
@@ -1696,7 +1696,14 @@ export class TerminalUI {
 
     // Event delegation fallback
     document.addEventListener('click', (e) => {
-      if (e.target && (e.target.id === 'btn_autopilot_settings' || e.target.closest('#btn_autopilot_settings'))) {
+      if (e.target && (
+        e.target.id === 'btn_autopilot_settings' ||
+        e.target.closest('#btn_autopilot_settings') ||
+        e.target.id === 'd_open_autopilot_settings' ||
+        e.target.closest('#d_open_autopilot_settings')
+      )) {
+        document.getElementById('mobile_drawer')?.classList.remove('open');
+        document.getElementById('mobile_drawer_backdrop')?.classList.remove('open');
         openAutopilotSettings(e);
       }
     });

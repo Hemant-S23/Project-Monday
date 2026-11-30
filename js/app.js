@@ -31,6 +31,7 @@ class App {
     this.lastKnownState = null;
     this._isSyncingCloud = false;
     this._filledSignalIds = new Set();
+    this._bootQuietUntil = Date.now() + 10000; // Suppress boot/sync catch-up toast floods for first 10s
     this._boundOnMarketDataTick = (data) => this.onMarketDataTick(data);
     this.autoPilotEnabled = true;
     this._autoPilotSettings = {
@@ -1268,8 +1269,10 @@ class App {
         const formattedPrice = this.ui.formatPrice(price, '$');
         const pnlSign = pos.unrealizedPnlUSD >= 0 ? '+' : '';
         const msg = `${pos.asset} paper trade closed at ${formattedPrice} (${result}). PnL: ${pnlSign}$${pos.unrealizedPnlUSD}`;
-        this.ui.showToast(title, msg, isWin ? 'success' : 'danger');
-        this.voiceAssistant.speak(`${pos.asset} trade hit ${isWin ? 'Target' : isLiq ? 'Liquidation' : 'Stop loss'}. Position closed.`);
+        if (Date.now() > (this._bootQuietUntil || 0)) {
+          this.ui.showToast(title, msg, isWin ? 'success' : 'danger');
+          this.voiceAssistant.speak(`${pos.asset} trade hit ${isWin ? 'Target' : isLiq ? 'Liquidation' : 'Stop loss'}. Position closed.`);
+        }
 
         // Dispatch persistent notification
         const rStr = pos.unrealizedR !== undefined ? ` (${pos.unrealizedR >= 0 ? '+' : ''}${pos.unrealizedR}R)` : '';
@@ -2034,8 +2037,10 @@ class App {
       this.ui.updateOpenPositions(this.paperTrader.openPositions);
       this.ui.updateHeaderAccountHUD(this.paperTrader.getLiveEquity());
       this.syncTradeToSupabase(trade).catch(() => { });
-      this.ui.showToast('🤖 Auto-Pilot Position Filled', `${signal.asset} ${sigDir} Limit Order filled @ $${signal.entryPrice}!`, 'success');
-      this.voiceAssistant.speak(`Auto-pilot position filled for ${signal.asset} ${sigDir}. Stoploss and target armed.`);
+      if (Date.now() > (this._bootQuietUntil || 0)) {
+        this.ui.showToast('🤖 Auto-Pilot Position Filled', `${signal.asset} ${sigDir} Limit Order filled @ $${signal.entryPrice}!`, 'success');
+        this.voiceAssistant.speak(`Auto-pilot position filled for ${signal.asset} ${sigDir}. Stoploss and target armed.`);
+      }
     }
   }
 

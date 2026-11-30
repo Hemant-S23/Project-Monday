@@ -130,14 +130,17 @@ async function main() {
 
   console.log(`[Cloud Auto-Pilot] User=${userId} | MaxTrades=${settings.maxTrades} | Margin=$${settings.marginUSD} | Lev=${settings.leverage}x | Shield=${settings.eventShieldEnabled}`);
 
-  // 2. Fetch user's OPEN & recent CLOSED trades
-  const userTrades = await fetchJson(
-    `${SUPABASE_URL}/rest/v1/paper_trades?user_id=eq.${encodeURIComponent(userId)}&order=created_at.desc&limit=200`,
-    { headers }
-  );
-
-  const openTrades = userTrades.filter(t => t.status === 'OPEN');
-  const closedTrades = userTrades.filter(t => t.status === 'CLOSED');
+  // 2. Fetch ALL user OPEN trades + recent 200 CLOSED trades (never miss OPEN trades beyond 200 rows)
+  const [openTrades, closedTrades] = await Promise.all([
+    fetchJson(
+      `${SUPABASE_URL}/rest/v1/paper_trades?user_id=eq.${encodeURIComponent(userId)}&status=eq.OPEN&order=created_at.desc`,
+      { headers }
+    ),
+    fetchJson(
+      `${SUPABASE_URL}/rest/v1/paper_trades?user_id=eq.${encodeURIComponent(userId)}&status=eq.CLOSED&order=created_at.desc&limit=200`,
+      { headers }
+    )
+  ]);
   console.log(`[Cloud Auto-Pilot] Current Open=${openTrades.length}, Recent Closed=${closedTrades.length}`);
 
   // 3. Audit OPEN trades for offline TP / SL hits
@@ -159,7 +162,7 @@ async function main() {
     const riskUSD = Number(pos.risk_usd) || settings.marginUSD;
     const posSize = Number(pos.position_size) || computePositionSize(riskUSD, settings.leverage, entry).posSize;
 
-    // Check candles created after position opened
+    // Check candles created after position opened + live current price
     const relevantCandles = market.candles.filter(c => c.time >= openedAt - 300000);
     let exitResult = null;
     let exitPrice = null;
@@ -179,6 +182,18 @@ async function main() {
         exitPrice = tp;
         exitReason = 'TAKE_PROFIT';
         break;
+      }
+    }
+
+    if (!exitResult && market.price > 0) {
+      if (isLong ? (market.price <= sl) : (market.price >= sl)) {
+        exitResult = 'LOSS';
+        exitPrice = sl;
+        exitReason = 'STOP_LOSS';
+      } else if (isLong ? (market.price >= tp) : (market.price <= tp)) {
+        exitResult = 'WIN';
+        exitPrice = tp;
+        exitReason = 'TAKE_PROFIT';
       }
     }
 

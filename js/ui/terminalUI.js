@@ -2865,9 +2865,14 @@ export class TerminalUI {
   }
 
   updateTicker({ asset, price, changePercent, high24h, low24h, source }) {
+    const assetEl = document.getElementById('live_ticker_asset');
     const priceEl = document.getElementById('live_ticker_price');
     const changeEl = document.getElementById('live_ticker_change');
     const sourceEl = document.getElementById('feed_source_badge');
+
+    if (assetEl && (asset || this.currentAsset)) {
+      assetEl.textContent = `${asset || this.currentAsset}/USD`;
+    }
 
     if (priceEl && price !== undefined) {
       const oldPrice = parseFloat(priceEl.dataset.rawPrice || 0);

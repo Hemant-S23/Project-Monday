@@ -10712,3 +10712,36 @@ html, body {
     line-height: 1.42 !important;
   }
 }
+
+/* Active Coin Badge inside Header Live Ticker (Between Watchlist & Price) */
+.live-ticker-box {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  flex-wrap: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+.ticker-asset-badge {
+  font-family: var(--font-mono) !important;
+  font-size: 0.76rem !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.02em !important;
+  color: #38bdf8 !important;
+  background: rgba(56, 189, 248, 0.12) !important;
+  border: 1px solid rgba(56, 189, 248, 0.28) !important;
+  padding: 3px 9px !important;
+  border-radius: 7px !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+@media (max-width: 1200px) and (min-width: 901px) {
+  .live-ticker-box {
+    gap: 5px !important;
+  }
+  .ticker-asset-badge {
+    font-size: 0.7rem !important;
+    padding: 2px 7px !important;
+  }
+}

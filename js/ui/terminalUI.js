@@ -4387,6 +4387,25 @@ export class TerminalUI {
       });
     }
 
+    // Hydrate real exchange prices for any visible Signal assets that haven't ticked yet (never show $1.25 seed)
+    if (this.callbacks && typeof this.callbacks.onWarmWatchlistAssets === 'function') {
+      const missingAssets = Array.from(new Set(
+        visibleSignals
+          .map(s => s.asset)
+          .filter(sym => {
+            const snap = typeof this.callbacks.onGetAssetSnapshot === 'function'
+              ? this.callbacks.onGetAssetSnapshot(sym)
+              : null;
+            return !snap || !snap.price || snap.price <= 0;
+          })
+      ));
+      if (missingAssets.length > 0) {
+        Promise.resolve(this.callbacks.onWarmWatchlistAssets(missingAssets)).then(() => {
+          this.updateSignalLivePrices();
+        }).catch(() => {});
+      }
+    }
+
     this.bindSignalsInteractivity(displayed);
   }
 

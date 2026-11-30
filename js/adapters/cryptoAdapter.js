@@ -560,15 +560,16 @@ export class CryptoAdapter extends MarketAdapter {
   }
 
   getCurrentPrice(asset) {
-    if (this.cache[asset]?.price) return this.cache[asset].price;
+    if (this.cache[asset]?.isLivePrice && this.cache[asset]?.price > 0) return this.cache[asset].price;
     const meta = this.allMarkets.find(m => m.baseAsset === asset);
-    return meta?.price || 0;
+    return (meta?.isLivePrice && meta?.price > 0) ? meta.price : 0;
   }
 
   getSnapshot(asset) {
     const cached = this.cache[asset] || {};
     const meta = this.allMarkets.find(m => m.baseAsset === asset) || {};
-    const price = cached.price || meta.price || 0;
+    const hasLive = this.hasLivePrice(asset);
+    const price = hasLive ? (cached.isLivePrice ? cached.price : meta.price) : 0;
     const changePercent = cached.changePercent !== undefined ? cached.changePercent : (meta.changePercent || 0);
     const high24h = cached.high24h || meta.high24h || (price * 1.02);
     const low24h = cached.low24h || meta.low24h || (price * 0.98);
@@ -576,6 +577,7 @@ export class CryptoAdapter extends MarketAdapter {
     return {
       asset,
       price,
+      isLivePrice: hasLive,
       changePercent,
       high24h,
       low24h,

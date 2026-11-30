@@ -1,0 +1,358 @@
+/**
+ * PROJECT MONDAY — 24/7 Cloud Auto-Pilot Execution Worker
+ * Runs every 5 minutes on GitHub Actions, even when all user browsers are closed.
+ *
+ * Responsibilities:
+ * 1. Reads Auto-Pilot configuration (CONFIG_AUTOPILOT_GUEST) from Supabase.
+ * 2. Audits user's OPEN positions against 5M exchange candles to settle TP / SL hits.
+ * 3. Evaluates SIGNAL_ACTIVE setups and opens new positions up to maxTrades,
+ *    strictly enforcing Shield, duplicate-asset, signalId, and 15m post-loss locks.
+ *
+ * Requires GitHub Secret: SUPABASE_SERVICE_ROLE_KEY (to bypass RLS for user rows).
+ */
+
+import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
+
+const SUPABASE_URL = process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
+const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const ANON_KEY = process.env.SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im56dm5qZm9ndnd2Z2pnYnFxc3h5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE2Mjc2NTAsImV4cCI6MjEwNzIwMzY1MH0._1SPrzenFcZOB7pM0FsO0Nc82DUmTJP74LWGZp6b7wU';
+const AUTH_KEY = SERVICE_KEY || ANON_KEY;
+
+const headers = {
+  'apikey': AUTH_KEY,
+  'Authorization': `Bearer ${AUTH_KEY}`,
+  'Content-Type': 'application/json'
+};
+
+async function fetchJson(url, opts = {}) {
+  const res = await fetch(url, opts);
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`HTTP ${res.status} on ${url}: ${txt.slice(0, 200)}`);
+  }
+  return res.json();
+}
+
+async function getLivePriceAnd5MCandles(asset) {
+  // Primary: Coinbase public spot candles (5M = 300s)
+  try {
+    const cbRes = await fetch(`https://api.exchange.coinbase.com/products/${asset}-USD/candles?granularity=300`);
+    if (cbRes.ok) {
+      const raw = await cbRes.json();
+      if (Array.isArray(raw) && raw.length > 0) {
+        // Coinbase returns [time, low, high, open, close, volume] newest first
+        const candles = raw.slice(0, 12).reverse().map(c => ({
+          time: c[0] * 1000,
+          low: Number(c[1]),
+          high: Number(c[2]),
+          open: Number(c[3]),
+          close: Number(c[4])
+        }));
+        return {
+          price: candles[candles.length - 1].close,
+          candles
+        };
+      }
+    }
+  } catch (e) {}
+
+  // Fallback: Binance public 5m klines
+  try {
+    const bnRes = await fetch(`https://api.binance.com/api/v3/klines?symbol=${asset}USDT&interval=5m&limit=12`);
+    if (bnRes.ok) {
+      const raw = await bnRes.json();
+      if (Array.isArray(raw) && raw.length > 0) {
+        const candles = raw.map(c => ({
+          time: Number(c[0]),
+          open: Number(c[1]),
+          high: Number(c[2]),
+          low: Number(c[3]),
+          close: Number(c[4])
+        }));
+        return {
+          price: candles[candles.length - 1].close,
+          candles
+        };
+      }
+    }
+  } catch (e) {}
+
+  return null;
+}
+
+function computePositionSize(marginUSD, leverage, entryPrice) {
+  const notional = +(marginUSD * leverage).toFixed(2);
+  const rawPos = notional / entryPrice;
+  const posSize = entryPrice >= 1000
+    ? +rawPos.toFixed(6)
+    : (entryPrice >= 1 ? +rawPos.toFixed(4) : +rawPos.toFixed(2));
+  return { notional, posSize };
+}
+
+async function main() {
+  console.log(`[Cloud Auto-Pilot] Starting 24/7 sweep at ${new Date().toISOString()}`);
+  if (!SERVICE_KEY) {
+    console.warn('[Cloud Auto-Pilot] SUPABASE_SERVICE_ROLE_KEY secret is not set. Authenticated user rows are protected by RLS; exiting safely.');
+    return;
+  }
+
+  // 1. Load user Auto-Pilot config
+  const cfgRows = await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.CONFIG_AUTOPILOT_GUEST&select=*`, { headers });
+  if (!Array.isArray(cfgRows) || cfgRows.length === 0) {
+    console.log('[Cloud Auto-Pilot] No CONFIG_AUTOPILOT_GUEST found. Exiting.');
+    return;
+  }
+
+  let parsedCfg = {};
+  try { parsedCfg = JSON.parse(cfgRows[0].strategy || '{}'); } catch (e) {}
+  const userId = parsedCfg.userId || parsedCfg.autopilotSettings?.userId;
+  if (!userId || userId === 'guest_autopilot') {
+    console.log('[Cloud Auto-Pilot] No authenticated userId bound to config. Exiting.');
+    return;
+  }
+
+  const autoPilotEnabled = parsedCfg.autoPilotEnabled !== false;
+  if (!autoPilotEnabled) {
+    console.log(`[Cloud Auto-Pilot] Auto-Pilot is OFF for user ${userId}. Skipping.`);
+    return;
+  }
+
+  const ap = parsedCfg.autopilotSettings || {};
+  const settings = {
+    marginUSD: Math.max(5, Math.min(500, Number(ap.marginUSD) || 100)),
+    leverage: Math.max(1, Math.min(50, Number(ap.leverage) || 20)),
+    maxTrades: Math.max(1, Math.min(100, Number(ap.maxTrades) || 10)),
+    minRR: Math.max(1.5, Math.min(5.0, Number(ap.minRR) || 2.0)),
+    eventShieldEnabled: ap.eventShieldEnabled !== false
+  };
+
+  console.log(`[Cloud Auto-Pilot] User=${userId} | MaxTrades=${settings.maxTrades} | Margin=$${settings.marginUSD} | Lev=${settings.leverage}x | Shield=${settings.eventShieldEnabled}`);
+
+  // 2. Fetch user's OPEN & recent CLOSED trades
+  const userTrades = await fetchJson(
+    `${SUPABASE_URL}/rest/v1/paper_trades?user_id=eq.${encodeURIComponent(userId)}&order=created_at.desc&limit=200`,
+    { headers }
+  );
+
+  const openTrades = userTrades.filter(t => t.status === 'OPEN');
+  const closedTrades = userTrades.filter(t => t.status === 'CLOSED');
+  console.log(`[Cloud Auto-Pilot] Current Open=${openTrades.length}, Recent Closed=${closedTrades.length}`);
+
+  // 3. Audit OPEN trades for offline TP / SL hits
+  const stillOpen = [];
+  for (const pos of openTrades) {
+    const market = await getLivePriceAnd5MCandles(pos.asset);
+    if (!market) {
+      stillOpen.push(pos);
+      continue;
+    }
+
+    let meta = {};
+    try { meta = JSON.parse(pos.strategy || '{}'); } catch (e) {}
+    const openedAt = Number(meta.openedAt) || new Date(pos.created_at).getTime();
+    const isLong = (pos.direction || 'LONG').toUpperCase() === 'LONG';
+    const sl = Number(pos.stop_loss);
+    const tp = Number(pos.target_price);
+    const entry = Number(pos.entry_price);
+    const riskUSD = Number(pos.risk_usd) || settings.marginUSD;
+    const posSize = Number(pos.position_size) || computePositionSize(riskUSD, settings.leverage, entry).posSize;
+
+    // Check candles created after position opened
+    const relevantCandles = market.candles.filter(c => c.time >= openedAt - 300000);
+    let exitResult = null;
+    let exitPrice = null;
+    let exitReason = null;
+
+    for (const c of relevantCandles) {
+      const hitSL = isLong ? (c.low <= sl) : (c.high >= sl);
+      const hitTP = isLong ? (c.high >= tp) : (c.low <= tp);
+      if (hitSL) {
+        exitResult = 'LOSS';
+        exitPrice = sl;
+        exitReason = 'STOP_LOSS';
+        break;
+      }
+      if (hitTP) {
+        exitResult = 'WIN';
+        exitPrice = tp;
+        exitReason = 'TAKE_PROFIT';
+        break;
+      }
+    }
+
+    if (exitResult) {
+      const now = Date.now();
+      const priceDelta = isLong ? (exitPrice - entry) : (entry - exitPrice);
+      const grossPnl = +(priceDelta * posSize).toFixed(2);
+      const fees = Number(meta.feesUSD || 0);
+      const netPnl = +(grossPnl - fees).toFixed(2);
+      const rMultiple = +(netPnl / (riskUSD || 1)).toFixed(2);
+
+      meta.closedAt = now;
+      meta.exitReason = exitReason;
+      meta.grossPnLUSD = grossPnl;
+
+      await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.${encodeURIComponent(pos.id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          status: 'CLOSED',
+          result: exitResult,
+          exit_price: exitPrice,
+          pnl_usd: netPnl,
+          r_multiple: rMultiple,
+          closed_at: new Date(now).toISOString(),
+          strategy: JSON.stringify(meta)
+        })
+      });
+
+      console.log(`[Cloud Auto-Pilot] Settled ${pos.asset} ${pos.direction} (${exitReason}) -> ${exitResult} $${netPnl} (${rMultiple}R)`);
+      closedTrades.unshift({ ...pos, status: 'CLOSED', result: exitResult, strategy: JSON.stringify(meta) });
+
+      // Sync linked signal if present
+      if (meta.signalId) {
+        const sigRows = await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.${encodeURIComponent(meta.signalId)}&select=*`, { headers });
+        if (sigRows[0]) {
+          await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.${encodeURIComponent(meta.signalId)}`, {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({
+              status: exitResult === 'WIN' ? 'SIGNAL_TP_HIT' : 'SIGNAL_SL_HIT',
+              result: exitResult,
+              r_multiple: rMultiple,
+              closed_at: new Date(now).toISOString()
+            })
+          });
+        }
+      }
+    } else {
+      stillOpen.push(pos);
+    }
+  }
+
+  // 4. Evaluate SIGNAL_ACTIVE rows for new Auto-Pilot entries
+  if (stillOpen.length >= settings.maxTrades) {
+    console.log(`[Cloud Auto-Pilot] Max ${settings.maxTrades} trades open (${stillOpen.length}). No new entries.`);
+    return;
+  }
+
+  const newsEngine = new NewsContextEngine();
+  await newsEngine.fetchBreakingNewsFeed().catch(() => {});
+
+  const activeSignals = await fetchJson(
+    `${SUPABASE_URL}/rest/v1/paper_trades?status=eq.SIGNAL_ACTIVE&order=created_at.desc&limit=40`,
+    { headers }
+  );
+
+  const tradedSignalIds = new Set();
+  for (const t of [...stillOpen, ...closedTrades]) {
+    try {
+      const m = JSON.parse(t.strategy || '{}');
+      if (m.signalId) tradedSignalIds.add(m.signalId);
+    } catch (e) {}
+  }
+
+  for (const sig of activeSignals) {
+    if (stillOpen.length >= settings.maxTrades) break;
+    if (!sig.asset || tradedSignalIds.has(sig.id)) continue;
+
+    let sigMeta = {};
+    try { sigMeta = JSON.parse(sig.strategy || '{}'); } catch (e) {}
+    if (sigMeta.tradeId) continue;
+
+    const dir = (sig.direction || 'LONG').toUpperCase();
+    const alreadyOpenAsset = stillOpen.some(p => p.asset === sig.asset);
+    if (alreadyOpenAsset) continue;
+
+    // 15-min post-loss cooldown on same asset+direction
+    const recentlyLost = closedTrades.some(t => {
+      if (t.asset !== sig.asset || (t.direction || '').toUpperCase() !== dir || t.result === 'WIN') return false;
+      let m = {};
+      try { m = JSON.parse(t.strategy || '{}'); } catch (e) {}
+      const closedAt = Number(m.closedAt) || (t.closed_at ? new Date(t.closed_at).getTime() : 0);
+      return (Date.now() - closedAt) < 15 * 60 * 1000;
+    });
+    if (recentlyLost) continue;
+
+    // Asset-scoped Event Risk Shield check
+    const eventRisk = newsEngine.getOverallEventRisk(sig.asset, 'Crypto');
+    if (settings.eventShieldEnabled && eventRisk && eventRisk.isShieldTriggered) {
+      console.log(`[Cloud Auto-Pilot] Shield blocked ${sig.asset} ${dir}: ${eventRisk.badge}`);
+      continue;
+    }
+
+    const market = await getLivePriceAnd5MCandles(sig.asset);
+    const curPrice = market ? market.price : Number(sig.entry_price);
+    const entry = Number(sig.entry_price);
+    const sl = Number(sig.stop_loss);
+    const tp = Number(sig.target_price);
+    const isLong = dir === 'LONG';
+    const inZone = isLong ? (curPrice > sl && curPrice < tp) : (curPrice < sl && curPrice > tp);
+    if (!inZone) continue;
+
+    const now = Date.now();
+    const tradeId = `TRD-${userId.slice(0, 6)}-${now.toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`;
+    const { notional, posSize } = computePositionSize(settings.marginUSD, settings.leverage, entry);
+    const rr = Number(sig.rr_ratio) || settings.minRR;
+    const rewardUSD = +(settings.marginUSD * rr).toFixed(2);
+    const estFee = +(notional * 0.0005 * 2 * 1.18).toFixed(2);
+
+    const tradeMeta = {
+      strategyName: '20x Isolated HTF-Trend Pullback (24/7 Cloud)',
+      signalId: sig.id,
+      openedAt: now,
+      closedAt: null,
+      exitReason: null,
+      feesUSD: estFee,
+      totalFeesUSD: estFee
+    };
+
+    const payload = {
+      id: tradeId,
+      user_id: userId,
+      market: 'Crypto',
+      asset: sig.asset,
+      direction: dir,
+      entry_price: entry,
+      stop_loss: sl,
+      target_price: tp,
+      position_size: posSize,
+      risk_usd: settings.marginUSD,
+      reward_usd: rewardUSD,
+      rr_ratio: rr,
+      status: 'OPEN',
+      result: null,
+      pnl_usd: 0,
+      r_multiple: 0,
+      exit_price: null,
+      timeframe: '5M',
+      strategy: JSON.stringify(tradeMeta),
+      created_at: new Date(now).toISOString()
+    };
+
+    await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades`, {
+      method: 'POST',
+      headers: { ...headers, 'Prefer': 'resolution=merge-duplicates' },
+      body: JSON.stringify(payload)
+    });
+
+    // Lock signal with tradeId in Supabase so neither cloud nor browser re-opens it
+    sigMeta.tradeId = tradeId;
+    await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.${encodeURIComponent(sig.id)}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ strategy: JSON.stringify(sigMeta) })
+    });
+
+    stillOpen.push(payload);
+    tradedSignalIds.add(sig.id);
+    console.log(`[Cloud Auto-Pilot] Opened ${sig.asset} ${dir} @ $${entry} (${tradeId})`);
+  }
+
+  console.log('[Cloud Auto-Pilot] 24/7 sweep completed.');
+}
+
+main().catch(err => {
+  console.error('[Cloud Auto-Pilot] Fatal error:', err);
+  process.exit(1);
+});

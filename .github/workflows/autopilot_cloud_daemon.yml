@@ -1,0 +1,33 @@
+name: MONDAY 24/7 Cloud Auto-Pilot Executor
+
+on:
+  schedule:
+    # Runs every 5 minutes, 24/7 even when all browsers are closed
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: autopilot-cloud-daemon
+  cancel-in-progress: false
+
+jobs:
+  execute-autopilot:
+    name: 24/7 Cloud Trade Settlement & Auto-Pilot Sweep
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js Environment
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run 24/7 Cloud Auto-Pilot Worker
+        run: node scripts/autopilot_cloud_daemon.js
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co' }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}

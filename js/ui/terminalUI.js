@@ -1292,17 +1292,43 @@ export class TerminalUI {
       });
     }
 
+    const syncSignalsFilterUI = () => {
+      if (statusFilterTray) {
+        statusFilterTray.querySelectorAll('.passbook-filter-chip').forEach(c => {
+          c.classList.toggle('active', (c.dataset.filter || 'ALL') === this.signalsFilter);
+        });
+      }
+      document.querySelectorAll('.signals-filter-card').forEach(card => {
+        card.classList.toggle('active', card.dataset.signalCardFilter === this.signalsFilter);
+      });
+    };
+
     const statusFilterTray = document.getElementById('signals_status_filters');
     if (statusFilterTray) {
       statusFilterTray.querySelectorAll('.passbook-filter-chip').forEach(chip => {
         chip.addEventListener('click', () => {
-          statusFilterTray.querySelectorAll('.passbook-filter-chip').forEach(c => c.classList.remove('active'));
-          chip.classList.add('active');
           this.signalsFilter = chip.dataset.filter || 'ALL';
+          syncSignalsFilterUI();
           this.renderSignalsPage();
         });
       });
     }
+
+    document.querySelectorAll('.signals-filter-card').forEach(card => {
+      const toggleCardFilter = () => {
+        const target = card.dataset.signalCardFilter || 'ALL';
+        this.signalsFilter = (this.signalsFilter === target) ? 'ALL' : target;
+        syncSignalsFilterUI();
+        this.renderSignalsPage();
+      };
+      card.addEventListener('click', toggleCardFilter);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          toggleCardFilter();
+        }
+      });
+    });
 
     const assetFilterTray = document.getElementById('signals_asset_filter_tray');
     if (assetFilterTray) {
@@ -4081,6 +4107,7 @@ export class TerminalUI {
     let displayed = signals.filter(s => {
       if (this.signalsFilter === 'PENDING') return s.status === 'PENDING';
       if (this.signalsFilter === 'ACTIVE') return s.status === 'ACTIVE';
+      if (this.signalsFilter === 'TP_HIT') return s.status === 'TP_HIT';
       if (this.signalsFilter === 'COMPLETED') return s.status === 'TP_HIT' || s.status === 'SL_HIT';
       if (this.signalsFilter === 'EXPIRED') return s.status === 'EXPIRED' || s.status === 'INVALIDATED';
       return true;

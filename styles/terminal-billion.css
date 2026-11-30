@@ -10526,3 +10526,33 @@ html, body {
     white-space: nowrap !important;
   }
 }
+
+/* Interactive Alpha Radar Stat Filter Cards (Pending / Active / Targets Hit) */
+.signals-filter-card {
+  cursor: pointer !important;
+  user-select: none !important;
+  transition: transform 0.16s ease, border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease !important;
+}
+
+.signals-filter-card:hover {
+  transform: translateY(-2px) !important;
+  border-color: rgba(148, 163, 184, 0.32) !important;
+}
+
+.signals-filter-card[data-signal-card-filter="PENDING"].active {
+  border-color: rgba(245, 158, 11, 0.6) !important;
+  background: linear-gradient(160deg, rgba(245, 158, 11, 0.14) 0%, rgba(15, 23, 42, 0.9) 100%) !important;
+  box-shadow: 0 0 20px -6px rgba(245, 158, 11, 0.45) !important;
+}
+
+.signals-filter-card[data-signal-card-filter="ACTIVE"].active {
+  border-color: rgba(56, 189, 248, 0.6) !important;
+  background: linear-gradient(160deg, rgba(56, 189, 248, 0.14) 0%, rgba(15, 23, 42, 0.9) 100%) !important;
+  box-shadow: 0 0 20px -6px rgba(56, 189, 248, 0.45) !important;
+}
+
+.signals-filter-card[data-signal-card-filter="TP_HIT"].active {
+  border-color: rgba(16, 185, 129, 0.6) !important;
+  background: linear-gradient(160deg, rgba(16, 185, 129, 0.14) 0%, rgba(15, 23, 42, 0.9) 100%) !important;
+  box-shadow: 0 0 20px -6px rgba(16, 185, 129, 0.45) !important;
+}

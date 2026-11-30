@@ -1590,6 +1590,17 @@ export class TerminalUI {
     if (popoverAutopilotToggle) popoverAutopilotToggle.addEventListener('click', toggleAutoPilot);
     const dToggleAutopilot = document.getElementById('d_toggle_autopilot');
     if (dToggleAutopilot) dToggleAutopilot.addEventListener('click', toggleAutoPilot);
+    const dOpenAutopilotSettings = document.getElementById('d_open_autopilot_settings');
+    if (dOpenAutopilotSettings) {
+      dOpenAutopilotSettings.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (mobileDrawer) mobileDrawer.classList.remove('open');
+        if (mobileDrawerBackdrop) mobileDrawerBackdrop.classList.remove('open');
+        if (typeof window.openAutopilotSettings === 'function') {
+          window.openAutopilotSettings(e);
+        }
+      });
+    }
 
     // Initialize Auto-Pilot UI from persisted state
     updateAutoPilotUI(this.autoPilotEnabled);

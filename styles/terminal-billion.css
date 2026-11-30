@@ -9190,6 +9190,119 @@ html, body {
     text-align: center !important;
   }
 
+  /* =========================================================================
+     AUTO-PILOT RISK & STANDARDS MODAL — FULL-SCREEN MOBILE/TABLET SAAS VIEW
+     ========================================================================= */
+  #modal_autopilot_settings.terminal-modal {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
+    height: auto !important;
+    max-height: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    z-index: 950 !important;
+    background: #060913 !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  #modal_autopilot_settings .modal-backdrop {
+    display: none !important;
+  }
+
+  #modal_autopilot_settings .autopilot-settings-card {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 100% !important;
+    max-height: 100% !important;
+    border-radius: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: linear-gradient(180deg, #070b14 0%, #050810 100%) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+  }
+
+  #modal_autopilot_settings .modal-header {
+    padding: 12px 14px !important;
+    background: rgba(10, 15, 28, 0.92) !important;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.1) !important;
+    flex-shrink: 0 !important;
+  }
+
+  #modal_autopilot_settings .autopilot-modal-title {
+    font-size: 0.96rem !important;
+  }
+
+  #modal_autopilot_settings .autopilot-modal-sub {
+    font-size: 0.72rem !important;
+  }
+
+  #modal_autopilot_settings .autopilot-settings-body {
+    padding: 14px 14px 18px !important;
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  #modal_autopilot_settings .settings-form-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 12px !important;
+  }
+
+  #modal_autopilot_settings .settings-field {
+    min-width: 0 !important;
+  }
+
+  #modal_autopilot_settings .settings-input,
+  #modal_autopilot_settings .settings-select {
+    width: 100% !important;
+    min-height: 42px !important;
+    font-size: 16px !important;
+    box-sizing: border-box !important;
+  }
+
+  #modal_autopilot_settings .modal-footer {
+    padding: 12px 14px !important;
+    gap: 10px !important;
+    display: flex !important;
+    border-top: 1px solid rgba(148, 163, 184, 0.1) !important;
+    background: rgba(10, 15, 28, 0.94) !important;
+    flex-shrink: 0 !important;
+  }
+
+  #modal_autopilot_settings .modal-footer button {
+    flex: 1 1 0% !important;
+    min-height: 42px !important;
+    justify-content: center !important;
+  }
+
+  @media (max-width: 600px) {
+    #modal_autopilot_settings .preset-banner-minimal {
+      flex-direction: column !important;
+      align-items: stretch !important;
+      gap: 10px !important;
+      padding: 12px !important;
+    }
+
+    #modal_autopilot_settings .preset-apply-btn-minimal {
+      width: 100% !important;
+      padding: 9px 12px !important;
+      font-size: 0.78rem !important;
+    }
+
+    #modal_autopilot_settings .settings-form-grid {
+      grid-template-columns: 1fr !important;
+      gap: 12px !important;
+    }
+  }
+
   .saas-mobile-tab-btn {
     display: flex !important;
     flex-direction: column !important;

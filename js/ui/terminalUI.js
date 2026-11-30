@@ -3601,7 +3601,11 @@ export class TerminalUI {
 
   updateOpenPositions(positions) {
     this._lastPositions = positions || [];
-    this.renderPositionsPage(this._lastPositions);
+    const navBadge = document.getElementById('saas_pos_badge');
+    if (navBadge) navBadge.textContent = this._lastPositions.length;
+    if (this.currentSaaSPage === 'positions') {
+      this.renderPositionsPage(this._lastPositions);
+    }
 
     const container = document.getElementById('open_positions_list');
     const countBadge = document.getElementById('open_positions_count');
@@ -4222,7 +4226,11 @@ export class TerminalUI {
       return `${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s remaining`;
     };
 
-    grid.innerHTML = displayed.map(s => {
+    const limit = this._signalsRenderLimit || 60;
+    const visibleSignals = displayed.slice(0, limit);
+    const remainingCount = displayed.length - visibleSignals.length;
+
+    grid.innerHTML = visibleSignals.map(s => {
       const now = Date.now();
       const remainingMs = Math.max(0, s.expiresAt - now);
       const totalDurationMs = (s.validityMinutes || 45) * 60 * 1000;
@@ -4363,7 +4371,21 @@ export class TerminalUI {
           </div>
         </div>
       `;
-    }).join('');
+    }).join('') + (remainingCount > 0 ? `
+      <div style="grid-column: 1 / -1; display: flex; justify-content: center; padding: 12px 0;">
+        <button type="button" id="btn_load_more_signals" class="btn-secondary" style="padding: 10px 22px; font-size: 0.82rem; border-radius: 10px;">
+          Show More Signals (${remainingCount} remaining)
+        </button>
+      </div>
+    ` : '');
+
+    const loadMoreBtn = document.getElementById('btn_load_more_signals');
+    if (loadMoreBtn) {
+      loadMoreBtn.addEventListener('click', () => {
+        this._signalsRenderLimit = (this._signalsRenderLimit || 60) + 60;
+        this.renderSignalsPage();
+      });
+    }
 
     this.bindSignalsInteractivity(displayed);
   }

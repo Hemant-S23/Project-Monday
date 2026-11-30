@@ -1313,19 +1313,22 @@ class App {
       this.auditOpenPositionThreats().catch(e => console.warn('[App] Threat audit tick warning:', e));
     }
 
-    // Batched 60 FPS UI DOM Pipeline (Keeps main thread silky smooth during 35+ coin tick torrent)
+    // Throttled 350ms UI DOM Pipeline (Keeps TP/SL evaluation instant while eliminating 60 FPS DOM thrashing on mobile & desktop)
     if (!this._hudRenderScheduled) {
+      const now = Date.now();
+      const elapsed = now - (this._lastHudRenderAt || 0);
+      const delay = elapsed >= 350 ? 16 : (350 - elapsed);
       this._hudRenderScheduled = true;
-      const scheduleFn = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
-      scheduleFn(() => {
+      setTimeout(() => {
         this._hudRenderScheduled = false;
+        this._lastHudRenderAt = Date.now();
         this.ui.updateOpenPositions(this.paperTrader.openPositions);
         const liveMetrics = this.paperTrader.getLiveEquity(currentPrices);
         this.ui.updateHeaderAccountHUD(liveMetrics);
         if (this.ui.currentSaaSPage === 'signals' && typeof this.ui.updateSignalLivePrices === 'function') {
           this.ui.updateSignalLivePrices(currentPrices);
         }
-      });
+      }, delay);
     }
   }
 
@@ -1389,6 +1392,9 @@ class App {
   }
 
   async runFullEvaluation(isBoot = false) {
+    if (this._isRunningFullEval || (!isBoot && document.hidden)) return;
+    this._isRunningFullEval = true;
+    try {
     const targetAsset = this.currentAsset;
     const adapter = this.getActiveAdapter();
 
@@ -1469,6 +1475,9 @@ class App {
       } else {
         await this.scanAndExecuteAutoPilot();
       }
+    }
+    } finally {
+      this._isRunningFullEval = false;
     }
   }
 

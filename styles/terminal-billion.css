@@ -10745,3 +10745,12 @@ html, body {
     padding: 2px 7px !important;
   }
 }
+
+/* Trade Journal PnL Color Coding (Desktop Table & Mobile Cards) */
+#journal_modal .journal-table .pnl-val.bullish {
+  color: #34d399 !important;
+}
+
+#journal_modal .journal-table .pnl-val.bearish {
+  color: #fb7185 !important;
+}

@@ -929,12 +929,22 @@ class App {
       const maxAllowed = Number(settings.maxTrades) || 10;
       const newOpenPositions = [];
       const seenOpenAssets = new Set();
+      const overflowOpenIdsToDelete = [];
 
-      for (const [id, ct] of cloudOpenMap.entries()) {
-        if (newOpenPositions.length >= maxAllowed) break;
-        if (!ct.asset || seenOpenAssets.has(ct.asset)) continue;
+      // Keep newest OPEN positions up to maxAllowed; purge any older/duplicate OPEN backlog in Cloud
+      const sortedOpenEntries = Array.from(cloudOpenMap.entries()).sort((a, b) => {
+        const tA = new Date(a[1].created_at || 0).getTime();
+        const tB = new Date(b[1].created_at || 0).getTime();
+        return tB - tA;
+      });
+
+      for (const [id, ct] of sortedOpenEntries) {
         if (ct.id && (ct.id.toLowerCase().includes('test') || ct.id.toLowerCase().includes('bat'))) continue;
         if (ct.asset === 'BTC' && Number(ct.entry_price) === 60000) continue;
+        if (!ct.asset || seenOpenAssets.has(ct.asset) || newOpenPositions.length >= maxAllowed) {
+          overflowOpenIdsToDelete.push(ct.id);
+          continue;
+        }
 
         seenOpenAssets.add(ct.asset);
         const entryP = Number(ct.entry_price) || 0;
@@ -974,7 +984,7 @@ class App {
       // 2. Authoritative Cloud-First Hydration for Closed Trades Ledger
       const newClosedTrades = [];
       const seenClosedSignatures = new Set();
-      const corruptedIdsToDelete = [];
+      const corruptedIdsToDelete = [...overflowOpenIdsToDelete];
       const tradesToHealInCloud = [];
 
       for (const [id, ct] of cloudClosedMap.entries()) {
@@ -2466,13 +2476,30 @@ class App {
       this.ui.updateHeaderAccountHUD(liveMetrics);
       this.updateTradeJournalAndStats();
 
-      // Sync all closed trades to Supabase & SignalEngine
+      // Sync all closed trades to Supabase & SignalEngine, then clear any remaining stray OPEN backlog in Cloud
+      await Promise.all(closedList.map(t => this.syncTradeToSupabase(t).catch(() => {})));
       for (const t of closedList) {
-        this.syncTradeToSupabase(t);
         if (this.signalEngine) {
           this.signalEngine.onPositionClosed(t);
         }
       }
+      try {
+        const cfg = window.MONDAY_SUPABASE_CONFIG;
+        if (cfg && cfg.url && cfg.anonKey) {
+          const activeUserId = this.authManager && this.authManager.getUserId ? this.authManager.getUserId() : 'guest_autopilot';
+          const token = (this.authManager && typeof this.authManager.getAuthToken === 'function')
+            ? await this.authManager.getAuthToken()
+            : cfg.anonKey;
+          const effectiveUserId = (token === cfg.anonKey) ? 'guest_autopilot' : activeUserId;
+          await fetch(`${cfg.url}/rest/v1/paper_trades?user_id=eq.${encodeURIComponent(effectiveUserId)}&status=eq.OPEN`, {
+            method: 'DELETE',
+            headers: {
+              'apikey': cfg.anonKey,
+              'Authorization': `Bearer ${token}`
+            }
+          });
+        }
+      } catch (e) {}
     }
   }
 

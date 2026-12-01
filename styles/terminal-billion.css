@@ -8252,74 +8252,81 @@ html, body {
     display: none !important;
   }
 
-  .terminal-header:has(.watchlist-tray-popover.active) .header-actions,
+  /* Keep Ribbon 1 (balance + currency toggle + search) visible when Watchlist is open;
+     only fade header-actions while floating quick-search overlay is active */
   .terminal-header:has(#crypto_search_container.mobile-active) .header-actions {
     opacity: 0 !important;
     pointer-events: none !important;
   }
 
+  /* Pinned Inline Watchlist Sub-View — docked directly below Ribbon 1 + Ribbon 2 */
   .watchlist-tray-wrapper.open .watchlist-tray-popover,
   .watchlist-tray-popover.active {
     display: flex !important;
     flex-direction: column !important;
     position: fixed !important;
-    top: 6px !important;
-    bottom: auto !important;
+    top: var(--mobile-subview-top, 112px) !important;
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
     left: 6px !important;
-    right: auto !important;
-    width: calc(100vw - 12px) !important;
-    max-width: calc(100vw - 12px) !important;
-    height: calc(100dvh - 76px) !important;
-    max-height: calc(100dvh - 76px) !important;
-    z-index: 20000 !important;
+    right: 6px !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    z-index: 45 !important;
     opacity: 1 !important;
     visibility: visible !important;
     transform: none !important;
     pointer-events: auto !important;
-    background: linear-gradient(165deg, rgba(12, 18, 34, 0.98) 0%, rgba(6, 10, 20, 0.99) 100%) !important;
-    backdrop-filter: blur(28px) saturate(180%) !important;
-    -webkit-backdrop-filter: blur(28px) saturate(180%) !important;
-    border: 1px solid rgba(56, 189, 248, 0.28) !important;
-    border-radius: 16px !important;
+    background: linear-gradient(180deg, rgba(10, 15, 28, 0.98) 0%, rgba(6, 10, 18, 0.99) 100%) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    border: 1px solid rgba(148, 163, 184, 0.14) !important;
+    border-radius: 14px !important;
     overflow: hidden !important;
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.9), 0 0 0 100vmax rgba(2, 6, 16, 0.78) !important;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45) !important;
   }
 
   .watchlist-tray-popover.active .watchlist-tray-header {
-    padding: 13px 16px !important;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+    padding: 10px 14px !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+    background: rgba(10, 15, 28, 0.9) !important;
     display: flex !important;
     align-items: center !important;
     justify-content: space-between !important;
+    flex-shrink: 0 !important;
   }
 
   .watchlist-tray-popover.active .tray-title {
-    font-size: 0.95rem !important;
-    font-weight: 800 !important;
-    color: #f8fafc !important;
+    font-size: 0.84rem !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.01em !important;
+    color: #f1f5f9 !important;
   }
 
   .watchlist-tray-popover.active .tray-close-btn {
-    width: 30px !important;
-    height: 30px !important;
-    border-radius: 50% !important;
-    background: rgba(255, 255, 255, 0.07) !important;
-    color: #cbd5e1 !important;
+    width: 26px !important;
+    height: 26px !important;
+    border-radius: 8px !important;
+    background: rgba(255, 255, 255, 0.05) !important;
+    color: #94a3b8 !important;
     display: flex !important;
     align-items: center !important;
     justify-content: center !important;
+    font-size: 0.8rem !important;
   }
 
   .watchlist-tray-popover.active .watchlist-tray-search-wrap {
-    margin: 10px 14px 6px 14px !important;
-    padding: 9px 12px !important;
+    margin: 10px 12px 6px !important;
+    padding: 8px 12px !important;
     border-radius: 10px !important;
-    background: rgba(255, 255, 255, 0.05) !important;
-    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    background: rgba(255, 255, 255, 0.035) !important;
+    border: 1px solid rgba(148, 163, 184, 0.14) !important;
+    flex-shrink: 0 !important;
   }
 
   .watchlist-tray-popover.active .watchlist-tray-search-input {
-    font-size: 0.88rem !important;
+    font-size: 0.84rem !important;
     color: #f8fafc !important;
   }
 
@@ -8328,19 +8335,19 @@ html, body {
     overflow-y: auto !important;
     -webkit-overflow-scrolling: touch !important;
     max-height: none !important;
-    padding: 8px 14px 18px 14px !important;
+    padding: 8px 12px 18px !important;
   }
 
-  /* Angel One / Groww Responsive Watchlist Grid (2-col Tablet, 1-col Mobile Rows) */
+  /* Minimalist SaaS Watchlist Grid (2-col Tablet, Airy 1-col Mobile Rows) */
   .watchlist-tray-popover.active .tray-section {
-    margin-bottom: 16px !important;
+    margin-bottom: 14px !important;
   }
 
   .watchlist-tray-popover.active .tray-section-title {
-    font-size: 0.68rem !important;
-    letter-spacing: 0.07em !important;
+    font-size: 0.64rem !important;
+    letter-spacing: 0.08em !important;
     margin-bottom: 8px !important;
-    color: #94a3b8 !important;
+    color: #64748b !important;
   }
 
   .watchlist-tray-popover.active .tray-pill-grid {
@@ -8349,24 +8356,31 @@ html, body {
     gap: 8px !important;
   }
 
+  @media (max-width: 560px) {
+    .watchlist-tray-popover.active .tray-pill-grid {
+      grid-template-columns: 1fr !important;
+      gap: 7px !important;
+    }
+  }
+
   .watchlist-tray-popover.active .tray-starred-card,
   .watchlist-tray-popover.active .tray-asset-card {
     display: flex !important;
     align-items: center !important;
     justify-content: space-between !important;
     padding: 10px 12px !important;
-    border-radius: 12px !important;
-    background: rgba(255, 255, 255, 0.03) !important;
-    border: 1px solid rgba(255, 255, 255, 0.07) !important;
-    min-height: 48px !important;
-    gap: 8px !important;
+    border-radius: 11px !important;
+    background: rgba(15, 23, 42, 0.52) !important;
+    border: 1px solid rgba(148, 163, 184, 0.1) !important;
+    min-height: 46px !important;
+    gap: 10px !important;
   }
 
   .watchlist-tray-popover.active .tray-starred-card.active,
   .watchlist-tray-popover.active .tray-asset-card.active {
-    background: rgba(6, 182, 212, 0.12) !important;
-    border-color: rgba(56, 189, 248, 0.5) !important;
-    box-shadow: 0 0 16px rgba(6, 182, 212, 0.16) !important;
+    background: rgba(6, 182, 212, 0.1) !important;
+    border-color: rgba(56, 189, 248, 0.42) !important;
+    box-shadow: none !important;
   }
 
   .watchlist-tray-popover.active .tray-starred-select,
@@ -8382,15 +8396,26 @@ html, body {
     min-width: 0 !important;
   }
 
+  .watchlist-tray-popover.active .tray-asset-id-col {
+    min-width: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 1px !important;
+  }
+
   .watchlist-tray-popover.active .tray-asset-sym {
-    font-size: 0.88rem !important;
-    font-weight: 800 !important;
+    font-size: 0.86rem !important;
+    font-weight: 700 !important;
     color: #f8fafc !important;
+    letter-spacing: 0.01em !important;
   }
 
   .watchlist-tray-popover.active .tray-asset-sub {
-    font-size: 0.72rem !important;
-    color: #94a3b8 !important;
+    font-size: 0.69rem !important;
+    color: #64748b !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
   }
 
   .watchlist-tray-popover.active .tray-asset-live {
@@ -8411,33 +8436,33 @@ html, body {
 
   .watchlist-tray-popover.active .tray-live-chg {
     font-family: var(--font-mono, 'JetBrains Mono', monospace) !important;
-    font-size: 0.68rem !important;
+    font-size: 0.66rem !important;
     font-weight: 700 !important;
     padding: 1px 6px !important;
-    border-radius: 4px !important;
+    border-radius: 5px !important;
   }
 
   .watchlist-tray-popover.active .tray-live-chg.bullish {
     color: #34d399 !important;
-    background: rgba(16, 185, 129, 0.14) !important;
+    background: rgba(16, 185, 129, 0.12) !important;
   }
 
   .watchlist-tray-popover.active .tray-live-chg.bearish {
     color: #fb7185 !important;
-    background: rgba(244, 63, 94, 0.14) !important;
+    background: rgba(244, 63, 94, 0.12) !important;
   }
 
   .watchlist-tray-popover.active .tray-star-btn,
   .watchlist-tray-popover.active .tray-unstar-btn {
-    width: 32px !important;
-    height: 32px !important;
+    width: 30px !important;
+    height: 30px !important;
     display: flex !important;
     align-items: center !important;
     justify-content: center !important;
     border-radius: 8px !important;
     background: rgba(255, 255, 255, 0.04) !important;
     flex-shrink: 0 !important;
-    font-size: 0.95rem !important;
+    font-size: 0.9rem !important;
   }
 
   #crypto_search_container:not(.mobile-active) {
@@ -8828,20 +8853,21 @@ html, body {
   }
 
   /* =========================================================================
-     TRADE JOURNAL & ANALYTICS — FULL-SCREEN MINIMALIST SAAS MOBILE/TABLET VIEW
+     TRADE JOURNAL & ANALYTICS — MINIMALIST SAAS SUB-VIEW (BELOW FIXED RIBBONS)
      ========================================================================= */
   #journal_modal.modal-overlay {
     position: fixed !important;
-    top: 0 !important;
-    left: 0 !important;
-    right: 0 !important;
-    bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
+    top: var(--mobile-subview-top, 112px) !important;
+    left: 6px !important;
+    right: 6px !important;
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
+    width: auto !important;
     height: auto !important;
     max-height: none !important;
     padding: 0 !important;
     margin: 0 !important;
-    z-index: 900 !important;
-    background: #060913 !important;
+    z-index: 45 !important;
+    background: transparent !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
   }
@@ -8851,19 +8877,19 @@ html, body {
     max-width: 100% !important;
     height: 100% !important;
     max-height: 100% !important;
-    border-radius: 0 !important;
-    border: none !important;
-    box-shadow: none !important;
-    background: linear-gradient(180deg, #070b14 0%, #050810 100%) !important;
+    border-radius: 14px !important;
+    border: 1px solid rgba(148, 163, 184, 0.14) !important;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45) !important;
+    background: linear-gradient(180deg, rgba(10, 15, 28, 0.98) 0%, rgba(6, 10, 18, 0.99) 100%) !important;
     overflow: hidden !important;
   }
 
   #journal_modal .journal-modal-header {
-    padding: 12px 14px !important;
+    padding: 10px 14px !important;
     gap: 8px !important;
     flex-wrap: nowrap !important;
-    background: rgba(10, 15, 28, 0.92) !important;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.1) !important;
+    background: rgba(10, 15, 28, 0.9) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
     flex-shrink: 0 !important;
   }
 
@@ -8873,19 +8899,22 @@ html, body {
     gap: 8px !important;
   }
 
-  #journal_modal #m_back_journal_btn {
+  #journal_modal #m_back_journal_btn,
+  #journal_modal #close_journal_btn {
     display: none !important;
   }
 
   #journal_modal .passbook-icon-wrapper {
-    width: 32px !important;
-    height: 32px !important;
-    font-size: 1rem !important;
+    width: 28px !important;
+    height: 28px !important;
+    font-size: 0.9rem !important;
     flex-shrink: 0 !important;
   }
 
   #journal_modal .journal-modal-title {
-    font-size: 0.94rem !important;
+    font-size: 0.84rem !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.01em !important;
     white-space: nowrap !important;
     overflow: hidden !important;
     text-overflow: ellipsis !important;
@@ -8898,21 +8927,14 @@ html, body {
   }
 
   #journal_modal #reset_account_btn {
-    padding: 6px 10px !important;
-    font-size: 0.72rem !important;
+    padding: 5px 10px !important;
+    font-size: 0.7rem !important;
     white-space: nowrap !important;
     border-radius: 8px !important;
   }
 
-  #journal_modal #close_journal_btn {
-    width: 32px !important;
-    height: 32px !important;
-    border-radius: 8px !important;
-    flex-shrink: 0 !important;
-  }
-
   #journal_modal .journal-modal-body {
-    padding: 12px 12px 18px !important;
+    padding: 10px 12px 18px !important;
     flex: 1 1 0% !important;
     min-height: 0 !important;
     overflow-y: auto !important;
@@ -8920,22 +8942,23 @@ html, body {
   }
 
   #journal_modal .analytics-metrics-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-    gap: 8px !important;
-    margin-bottom: 14px !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 6px !important;
+    margin-bottom: 12px !important;
   }
 
   #journal_modal .metric-box {
-    padding: 11px 12px !important;
-    border-radius: 12px !important;
+    padding: 9px 10px !important;
+    border-radius: 10px !important;
     min-width: 0 !important;
     overflow: hidden !important;
-    background: linear-gradient(180deg, rgba(15, 23, 42, 0.85) 0%, rgba(11, 17, 32, 0.9) 100%) !important;
-    border: 1px solid rgba(148, 163, 184, 0.12) !important;
+    background: rgba(15, 23, 42, 0.52) !important;
+    border: 1px solid rgba(148, 163, 184, 0.1) !important;
   }
 
   #journal_modal .metric-box:last-child {
     grid-column: 1 / -1 !important;
+    padding: 8px 12px !important;
     display: flex !important;
     align-items: center !important;
     justify-content: space-between !important;
@@ -8946,12 +8969,14 @@ html, body {
   }
 
   #journal_modal .metric-title {
-    font-size: 0.62rem !important;
+    font-size: 0.56rem !important;
+    letter-spacing: 0.06em !important;
+    color: #64748b !important;
   }
 
   #journal_modal .metric-value {
-    font-size: 0.95rem !important;
-    line-height: 1.3 !important;
+    font-size: clamp(0.72rem, 2.7vw, 0.88rem) !important;
+    line-height: 1.25 !important;
     word-break: break-word !important;
   }
 
@@ -8970,12 +8995,12 @@ html, body {
     #journal_modal .journal-table tbody tr {
       display: grid !important;
       grid-template-columns: auto 1fr auto !important;
-      gap: 6px 8px !important;
-      background: linear-gradient(180deg, rgba(15, 23, 42, 0.82) 0%, rgba(11, 17, 32, 0.88) 100%) !important;
-      border: 1px solid rgba(148, 163, 184, 0.12) !important;
+      gap: 5px 8px !important;
+      background: rgba(15, 23, 42, 0.52) !important;
+      border: 1px solid rgba(148, 163, 184, 0.1) !important;
       border-radius: 12px !important;
-      padding: 12px 13px !important;
-      margin-bottom: 9px !important;
+      padding: 11px 12px !important;
+      margin-bottom: 8px !important;
       align-items: center !important;
     }
 
@@ -8986,7 +9011,7 @@ html, body {
       background: transparent !important;
       position: static !important;
       box-shadow: none !important;
-      font-size: 0.78rem !important;
+      font-size: 0.76rem !important;
     }
 
     /* Row 1: Asset (col 1) + Direction (col 2) | Net PnL + Fee (col 3) */
@@ -9003,15 +9028,15 @@ html, body {
       grid-column: 3 !important;
       grid-row: 1 / span 2 !important;
       text-align: right !important;
-      font-weight: 800 !important;
-      font-size: 0.9rem !important;
+      font-weight: 700 !important;
+      font-size: 0.88rem !important;
     }
 
     /* Row 2: Entry (col 1) -> Exit (col 2) */
     #journal_modal .journal-table tbody td:nth-child(5),
     #journal_modal .journal-table tbody td:nth-child(6) {
       font-family: var(--font-mono) !important;
-      font-size: 0.72rem !important;
+      font-size: 0.7rem !important;
       color: #94a3b8 !important;
       grid-row: 2 !important;
     }
@@ -9040,7 +9065,7 @@ html, body {
       grid-column: 3 !important;
       grid-row: 3 !important;
       text-align: right !important;
-      font-size: 0.68rem !important;
+      font-size: 0.66rem !important;
       color: #64748b !important;
     }
     #journal_modal .journal-table tbody td:nth-child(1),

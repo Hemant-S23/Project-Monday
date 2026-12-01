@@ -441,25 +441,30 @@ export class TerminalUI {
     // Native Android / Mobile Dedicated Multi-Page Navigation Router (5 Billion Dollar SaaS APK Experience)
     document.querySelectorAll('.mobile-tab-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        if (e.currentTarget.id === 'm_tab_watchlist' || e.currentTarget.dataset.page === 'watchlist') {
+        const page = e.currentTarget.dataset.page ||
+          (e.currentTarget.id === 'm_tab_chart' ? 'chart' :
+           e.currentTarget.id === 'm_tab_watchlist' ? 'watchlist' :
+           e.currentTarget.id === 'm_tab_strategy' ? 'strategy' :
+           e.currentTarget.id === 'm_tab_copilot' ? 'copilot' :
+           e.currentTarget.id === 'm_tab_history' ? 'passbook' :
+           e.currentTarget.id === 'm_tab_journal' ? 'journal' : 'chart');
+        if (page === 'watchlist' && window.innerWidth > 900) {
           e.stopPropagation();
           const wBtn = document.getElementById('watchlist_tray_btn');
           if (wBtn) wBtn.click();
           return;
         }
-        const page = e.currentTarget.dataset.page || 
-          (e.currentTarget.id === 'm_tab_chart' ? 'chart' :
-           e.currentTarget.id === 'm_tab_strategy' ? 'strategy' :
-           e.currentTarget.id === 'm_tab_copilot' ? 'copilot' :
-           e.currentTarget.id === 'm_tab_history' ? 'passbook' :
-           e.currentTarget.id === 'm_tab_journal' ? 'journal' : 'chart');
         this.switchMobilePage(page);
       });
     });
 
+    // Keep mobile sub-view top offset locked cleanly below both fixed top ribbons
+    window.addEventListener('resize', () => this.syncMobileRibbonOffset());
+    setTimeout(() => this.syncMobileRibbonOffset(), 60);
+
     // Native Android Hardware / Browser Back Button Popstate Listener
     window.addEventListener('popstate', (e) => {
-      if (window.innerWidth <= 860) {
+      if (window.innerWidth <= 900) {
         const page = (e.state && e.state.mobilePage) || 
                      (window.location.hash ? window.location.hash.replace('#', '') : 'chart');
         this.switchMobilePage(page, false);
@@ -467,9 +472,9 @@ export class TerminalUI {
     });
 
     // Restore URL hash page if loaded directly on mobile
-    if (window.innerWidth <= 860 && window.location.hash) {
+    if (window.innerWidth <= 900 && window.location.hash) {
       const initialPage = window.location.hash.replace('#', '').trim().toLowerCase();
-      if (['chart', 'strategy', 'copilot', 'passbook', 'journal', 'positions', 'signals', 'settings'].includes(initialPage)) {
+      if (['chart', 'watchlist', 'strategy', 'copilot', 'passbook', 'journal', 'positions', 'signals', 'settings'].includes(initialPage)) {
         setTimeout(() => this.switchMobilePage(initialPage, false), 50);
       }
     }
@@ -598,7 +603,7 @@ export class TerminalUI {
     if (dOpenJournal) {
       dOpenJournal.addEventListener('click', () => {
         closeMobileDrawer();
-        if (window.innerWidth <= 860) {
+        if (window.innerWidth <= 900) {
           this.switchMobilePage('journal');
         } else {
           const btn = document.getElementById('open_journal_btn');
@@ -754,6 +759,12 @@ export class TerminalUI {
           if (mMenu) mMenu.classList.remove('active');
         }
 
+        if (window.innerWidth <= 900) {
+          const target = this.currentMobilePage === 'watchlist' ? 'chart' : 'watchlist';
+          this.switchMobilePage(target);
+          return;
+        }
+
         const isOpen = watchlistTrayWrapper.classList.contains('open');
         if (!isOpen) {
           if (watchlistSearchInput) watchlistSearchInput.value = '';
@@ -844,8 +855,13 @@ export class TerminalUI {
                 const asset = ev.currentTarget.dataset.asset;
                 if (this.callbacks.onAssetChange) this.callbacks.onAssetChange(asset);
                 this.setActiveWatchlistAsset(asset);
-                if (watchlistTrayWrapper) watchlistTrayWrapper.classList.remove('open');
-                if (watchlistTrayPopover) watchlistTrayPopover.classList.remove('active');
+                if (window.innerWidth <= 900) {
+                  this.switchMobilePage('chart');
+                } else {
+                  if (watchlistTrayWrapper) watchlistTrayWrapper.classList.remove('open');
+                  if (watchlistTrayPopover) watchlistTrayPopover.classList.remove('active');
+                  if (watchlistTrayBtn) watchlistTrayBtn.setAttribute('aria-expanded', 'false');
+                }
               });
             });
             dynSec.querySelectorAll('.tray-star-btn').forEach(btn => {
@@ -867,6 +883,10 @@ export class TerminalUI {
     if (watchlistTrayClose && watchlistTrayWrapper) {
       watchlistTrayClose.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (window.innerWidth <= 900) {
+          this.switchMobilePage('chart');
+          return;
+        }
         watchlistTrayWrapper.classList.remove('open');
         if (watchlistTrayPopover) watchlistTrayPopover.classList.remove('active');
         if (watchlistTrayBtn) watchlistTrayBtn.setAttribute('aria-expanded', 'false');
@@ -874,6 +894,8 @@ export class TerminalUI {
     }
 
     document.addEventListener('click', (e) => {
+      // On mobile, Watchlist stays open as a pinned sub-view below top ribbons until user switches tab/coin/page
+      if (window.innerWidth <= 900) return;
       const mTabWatchlist = document.getElementById('m_tab_watchlist');
       if (watchlistTrayWrapper && !watchlistTrayWrapper.contains(e.target) && (!mTabWatchlist || !mTabWatchlist.contains(e.target))) {
         watchlistTrayWrapper.classList.remove('open');
@@ -1228,7 +1250,7 @@ export class TerminalUI {
           profilePopoverWrapper.classList.remove('open');
           if (profileAvatarBtn) profileAvatarBtn.setAttribute('aria-expanded', 'false');
         }
-        if (window.innerWidth <= 860) {
+        if (window.innerWidth <= 900) {
           this.switchMobilePage('journal');
         } else {
           journalModal.classList.add('open');
@@ -1237,7 +1259,7 @@ export class TerminalUI {
     }
 
     const handleCloseJournal = () => {
-      if (window.innerWidth <= 860) {
+      if (window.innerWidth <= 900) {
         this.switchMobilePage('chart');
       } else if (journalModal) {
         journalModal.classList.remove('open');
@@ -2187,7 +2209,19 @@ export class TerminalUI {
       view.classList.toggle('active', view.id === `view_${pageKey}`);
     });
 
-    // 4. Page Specific Data Refresh
+    // 4. Close terminal-scoped mobile sub-views when leaving Terminal
+    if (pageKey !== 'terminal') {
+      const trayWrapper = document.getElementById('watchlist_tray_wrapper');
+      const trayPopover = document.getElementById('watchlist_tray_popover');
+      const trayBtn = document.getElementById('watchlist_tray_btn');
+      const journalModal = document.getElementById('journal_modal');
+      if (trayWrapper) trayWrapper.classList.remove('open');
+      if (trayPopover) trayPopover.classList.remove('active');
+      if (trayBtn) trayBtn.setAttribute('aria-expanded', 'false');
+      if (journalModal) journalModal.classList.remove('open');
+    }
+
+    // 5. Page Specific Data Refresh
     if (pageKey === 'signals') {
       if (this.callbacks.onSignalsPageOpen) {
         this.callbacks.onSignalsPageOpen();
@@ -2204,6 +2238,7 @@ export class TerminalUI {
     } else if (pageKey === 'settings') {
       this.renderSettingsPage();
     } else if (pageKey === 'terminal') {
+      this.syncMobileRibbonOffset();
       // Trigger lightweight chart resize
       if (this.chartManager && typeof this.chartManager.resize === 'function') {
         setTimeout(() => this.chartManager.resize(), 60);
@@ -2219,9 +2254,26 @@ export class TerminalUI {
   }
 
   /**
-   * Switch mobile view between dedicated 100% full-screen pages
-   * Options: 'chart' | 'strategy' | 'copilot' | 'passbook' | 'journal'
-   * Designed for multi-billion-dollar-tier SaaS APK UX with Android hardware back-button support
+   * Measure exact bottom of fixed top mobile ribbons so Watchlist & Journal
+   * dock cleanly underneath without ever covering header or nav pills.
+   */
+  syncMobileRibbonOffset() {
+    if (window.innerWidth > 900) {
+      document.documentElement.style.removeProperty('--mobile-subview-top');
+      return;
+    }
+    const navTabs = document.getElementById('mobile_nav_tabs');
+    if (navTabs) {
+      const rect = navTabs.getBoundingClientRect();
+      if (rect && rect.bottom > 40) {
+        document.documentElement.style.setProperty('--mobile-subview-top', `${Math.ceil(rect.bottom + 6)}px`);
+      }
+    }
+  }
+
+  /**
+   * Switch mobile view between dedicated sub-pages keeping both top ribbons fixed.
+   * Options: 'chart' | 'watchlist' | 'strategy' | 'copilot' | 'journal' | 'passbook'
    */
   switchMobilePage(pageKey = 'chart', pushHistory = true) {
     if (!pageKey) pageKey = 'chart';
@@ -2244,7 +2296,7 @@ export class TerminalUI {
       return;
     }
 
-    // If chart, strategy, copilot: ensure terminal view is active
+    // If chart, watchlist, strategy, copilot, or journal: ensure terminal view + ribbons are active
     this.switchPage('terminal');
 
     // Apply strict page attribute to body & terminal wrapper
@@ -2252,11 +2304,12 @@ export class TerminalUI {
     const terminalWrapper = document.getElementById('terminal_wrapper');
     if (terminalWrapper) terminalWrapper.dataset.mobilePage = pageKey;
 
-    // 1. Update active tab indicator on mobile bottom nav
+    // 1. Update active tab indicator on mobile top ribbon
     const tabBtns = document.querySelectorAll('.mobile-tab-btn');
     tabBtns.forEach(btn => {
       const p = btn.dataset.page || 
         (btn.id === 'm_tab_chart' ? 'chart' :
+         btn.id === 'm_tab_watchlist' ? 'watchlist' :
          btn.id === 'm_tab_strategy' ? 'strategy' :
          btn.id === 'm_tab_copilot' ? 'copilot' :
          btn.id === 'm_tab_history' ? 'passbook' :
@@ -2264,11 +2317,36 @@ export class TerminalUI {
       btn.classList.toggle('active', p === pageKey);
     });
 
+    this.syncMobileRibbonOffset();
+    requestAnimationFrame(() => this.syncMobileRibbonOffset());
+
     const passbookModal = document.getElementById('passbook_modal');
     const journalModal = document.getElementById('journal_modal');
+    const trayWrapper = document.getElementById('watchlist_tray_wrapper');
+    const trayPopover = document.getElementById('watchlist_tray_popover');
+    const trayBtn = document.getElementById('watchlist_tray_btn');
+    const traySearchInput = document.getElementById('watchlist_tray_search_input');
 
-    // 2. Manage dedicated mobile pages & modals
-    if (pageKey === 'journal') {
+    const closeWatchlistTray = () => {
+      if (trayWrapper) trayWrapper.classList.remove('open');
+      if (trayPopover) trayPopover.classList.remove('active');
+      if (trayBtn) trayBtn.setAttribute('aria-expanded', 'false');
+    };
+
+    // 2. Manage dedicated mobile pages & overlays below fixed top ribbons
+    if (pageKey === 'watchlist') {
+      if (passbookModal) passbookModal.classList.remove('open');
+      if (journalModal) journalModal.classList.remove('open');
+      document.querySelectorAll('.terminal-panel').forEach(panel => {
+        panel.classList.remove('active-mobile-panel');
+      });
+      if (traySearchInput) traySearchInput.value = '';
+      this.renderWatchlistTray(this.currentMarket);
+      if (trayWrapper) trayWrapper.classList.add('open');
+      if (trayPopover) trayPopover.classList.add('active');
+      if (trayBtn) trayBtn.setAttribute('aria-expanded', 'true');
+    } else if (pageKey === 'journal') {
+      closeWatchlistTray();
       if (passbookModal) passbookModal.classList.remove('open');
       if (journalModal) {
         journalModal.classList.add('open');
@@ -2280,6 +2358,7 @@ export class TerminalUI {
         this.updateJournalAndAnalytics(this._lastAnalytics, this._lastTrades);
       }
     } else {
+      closeWatchlistTray();
       if (passbookModal) passbookModal.classList.remove('open');
       if (journalModal) journalModal.classList.remove('open');
 
@@ -2300,7 +2379,7 @@ export class TerminalUI {
     window.scrollTo(0, 0);
 
     // 4. Update browser / native Android APK history for hardware back navigation
-    if (pushHistory && window.innerWidth <= 860) {
+    if (pushHistory && window.innerWidth <= 900) {
       if (window.location.hash !== '#' + pageKey) {
         try {
           history.pushState({ mobilePage: pageKey }, '', '#' + pageKey);
@@ -2938,10 +3017,16 @@ export class TerminalUI {
         const asset = e.currentTarget.dataset.asset;
         if (this.callbacks.onAssetChange) this.callbacks.onAssetChange(asset);
         this.setActiveWatchlistAsset(asset);
-        const trayWrapper = document.getElementById('watchlist_tray_wrapper');
-        if (trayWrapper) trayWrapper.classList.remove('open');
-        const trayPopover = document.getElementById('watchlist_tray_popover');
-        if (trayPopover) trayPopover.classList.remove('active');
+        if (window.innerWidth <= 900) {
+          this.switchMobilePage('chart');
+        } else {
+          const trayWrapper = document.getElementById('watchlist_tray_wrapper');
+          if (trayWrapper) trayWrapper.classList.remove('open');
+          const trayPopover = document.getElementById('watchlist_tray_popover');
+          if (trayPopover) trayPopover.classList.remove('active');
+          const trayBtn = document.getElementById('watchlist_tray_btn');
+          if (trayBtn) trayBtn.setAttribute('aria-expanded', 'false');
+        }
       });
     });
 

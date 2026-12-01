@@ -8248,6 +8248,22 @@ html, body {
     display: contents !important;
   }
 
+  /* Disable legacy bottom-sheet full-screen dark scrim from css/main.css */
+  .watchlist-tray-wrapper,
+  .watchlist-tray-wrapper.open {
+    z-index: auto !important;
+  }
+
+  .watchlist-tray-wrapper::before,
+  .watchlist-tray-wrapper.open::before,
+  .watchlist-tray-wrapper::after,
+  .watchlist-tray-wrapper.open::after {
+    content: none !important;
+    display: none !important;
+    pointer-events: none !important;
+    opacity: 0 !important;
+  }
+
   .watchlist-tray-popover:not(.active) {
     display: none !important;
   }
@@ -8855,6 +8871,12 @@ html, body {
   /* =========================================================================
      TRADE JOURNAL & ANALYTICS — MINIMALIST SAAS SUB-VIEW (BELOW FIXED RIBBONS)
      ========================================================================= */
+  body[data-mobile-page] #journal_modal.modal-overlay:not(.open) {
+    display: none !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+
   #journal_modal.modal-overlay {
     position: fixed !important;
     top: var(--mobile-subview-top, 112px) !important;

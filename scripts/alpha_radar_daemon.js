@@ -38,7 +38,7 @@ function formatSupabaseRow(sig) {
 
   return {
     id: sig.id,
-    user_id: 'guest_autopilot',
+    user_id: sig.user_id || 'guest_autopilot',
     market: sig.market || 'Crypto',
     asset: sig.asset,
     direction: sig.direction,
@@ -84,10 +84,10 @@ async function runDaemon() {
   console.log(`[Alpha Radar Daemon] Starting autonomous market sweep at ${new Date().toISOString()}...`);
   const strategyEngine = new StrategyEngine();
 
-  // 1. Fetch current active/pending signals AND live open positions from Supabase Cloud
+  // 1. Fetch current active/pending Alpha Signals from Supabase Cloud (portfolio OPEN trades are handled strictly by autopilot_cloud_daemon)
   let existingSignals = [];
   try {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/paper_trades?select=*&or=(status.like.SIGNAL_*,status.eq.OPEN)&order=created_at.desc&limit=100`, {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/paper_trades?select=*&status=like.SIGNAL_*&order=created_at.desc&limit=120`, {
       headers: {
         'apikey': SUPABASE_KEY,
         'Authorization': `Bearer ${SUPABASE_KEY}`

@@ -230,16 +230,13 @@ export class PaperTrader {
       }
 
       if (hitStop) {
-        const exitTime = this.estimateHistoricalCrossTime(pos, livePrice, pos.stopLoss);
-        const closed = this.closePosition(pos.id, 'LOSS', pos.stopLoss, exitTime);
+        const closed = this.closePosition(pos.id, 'LOSS', pos.stopLoss, Date.now());
         closedList.push({ pos: closed || pos, result: 'LOSS', price: pos.stopLoss });
       } else if (hitTarget) {
-        const exitTime = this.estimateHistoricalCrossTime(pos, livePrice, pos.target);
-        const closed = this.closePosition(pos.id, 'WIN', pos.target, exitTime);
+        const closed = this.closePosition(pos.id, 'WIN', pos.target, Date.now());
         closedList.push({ pos: closed || pos, result: 'WIN', price: pos.target });
       } else if (hitLiquidation) {
-        const exitTime = this.estimateHistoricalCrossTime(pos, livePrice, pos.liquidationPrice);
-        const closed = this.closePosition(pos.id, 'LIQUIDATED', pos.liquidationPrice, exitTime);
+        const closed = this.closePosition(pos.id, 'LIQUIDATED', pos.liquidationPrice, Date.now());
         closedList.push({ pos: closed || pos, result: 'LIQUIDATED', price: pos.liquidationPrice });
       }
     });
@@ -556,11 +553,11 @@ export class PaperTrader {
             if (hitStop) {
               hitResult = 'LOSS';
               hitPrice = pos.stopLoss;
-              hitTime = this.estimateHistoricalCrossTime(pos, livePrice, pos.stopLoss);
+              hitTime = Date.now();
             } else if (hitTarget) {
               hitResult = 'WIN';
               hitPrice = pos.target;
-              hitTime = this.estimateHistoricalCrossTime(pos, livePrice, pos.target);
+              hitTime = Date.now();
             }
           }
         }
@@ -679,12 +676,6 @@ export class PaperTrader {
   }
 
   getFinancialLedger(filterMonth = 'ALL') {
-    // Dynamic In-Memory Self-Healing: If runaway glitch trades detected in this.trades, wipe them immediately
-    if (this.trades.length > 50 && (this.trades.filter(t => t.result === 'LOSS' || t.result === 'LIQUIDATED').length / this.trades.length) > 0.8) {
-      this.trades = [];
-      this.balance = 2000.0;
-      this.save();
-    }
     const closed = this.trades.filter(t => t.status === 'CLOSED');
     
     const now = new Date();

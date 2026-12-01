@@ -31,6 +31,8 @@ class App {
     this.lastKnownState = null;
     this._isSyncingCloud = false;
     this._filledSignalIds = new Set();
+    this._pendingClosedTrades = new Map();
+    this._notifiedClosedTradeIds = new Set();
     this._bootQuietUntil = Date.now() + 10000; // Suppress boot/sync catch-up toast floods for first 10s
     this._boundOnMarketDataTick = (data) => this.onMarketDataTick(data);
     this.autoPilotEnabled = true;
@@ -512,10 +514,15 @@ class App {
             );
 
             downtimeResolved.forEach(trade => {
+              if (trade.id) {
+                this._pendingClosedTrades?.set(trade.id, trade);
+                this._notifiedClosedTradeIds?.add(trade.id);
+              }
               const isWin = trade.result === 'WIN';
               const exitTimeStr = new Date(trade.closedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
               const formattedPrice = this.ui.formatPrice(trade.exitPrice, '$');
-              const pnlSign = (trade.pnlUSD || 0) >= 0 ? '+' : '';
+              const pnlVal = Number(trade.pnlUSD ?? 0);
+              const pnlSign = pnlVal >= 0 ? '+' : '';
               const isLiq = trade.result === 'LIQUIDATED';
 
               this.ui.addNotification({
@@ -525,13 +532,16 @@ class App {
                   : isLiq
                     ? `Liquidated • ${trade.asset} ${trade.direction}`
                     : `Stop Loss Hit • ${trade.asset} ${trade.direction}`,
-                message: `${pnlSign}$${trade.pnlUSD} settled at ${exitTimeStr} (${formattedPrice}). Recorded in Passbook.`,
+                message: `${pnlSign}$${pnlVal} settled at ${exitTimeStr} (${formattedPrice}). Recorded in Passbook.`,
                 tradeId: trade.id,
                 timestamp: trade.closedAt
               });
               // Cloud-First Guarantee: Sync resolved downtime trade to Supabase Cloud immediately
               this.syncTradeToSupabase(trade).catch(() => { });
             });
+            if (this.ui.currentSaaSPage === 'passbook' && this.ui.renderFinancialPassbook) {
+              this.ui.renderFinancialPassbook();
+            }
           }
         } catch (downtimeErr) {
           console.warn('[App] Downtime audit error:', downtimeErr);
@@ -653,14 +663,27 @@ class App {
     }
   }
 
+  isTradeOwnedByCurrentUser(trade) {
+    if (!trade) return false;
+    const activeUserId = this.authManager && this.authManager.getUserId ? this.authManager.getUserId() : 'guest_autopilot';
+    const isAuth = this.authManager && typeof this.authManager.isUserAuthenticated === 'function' && this.authManager.isUserAuthenticated();
+    const currentUser = this.authManager && this.authManager.getUser ? this.authManager.getUser() : null;
+    const isOwner = currentUser && (currentUser.email === 'hsmcpl06@gmail.com' || (currentUser.name && currentUser.name.toLowerCase().includes('hemant')));
+
+    if (trade.user_id && trade.user_id === activeUserId) return true;
+    if ((!isAuth || isOwner) && trade.user_id === 'guest_autopilot') return true;
+    return false;
+  }
+
   handleRealtimeTradeUpdate(payload) {
     if (!payload) return;
     const { eventType, new: newRow, old: oldRow } = payload;
     const trade = newRow || oldRow;
     if (!trade || !trade.id) return;
 
-    // 1. If it's a configuration row, trigger settings reload & instant 2-way toggle sync
+    // 1. If it's a configuration row, ignore other users' configs and reload own settings
     if (trade.id.startsWith('CONFIG_') || trade.status === 'CONFIG') {
+      if (!this.isTradeOwnedByCurrentUser(trade)) return;
       if (newRow && newRow.strategy) {
         try {
           const cloudSet = JSON.parse(newRow.strategy);
@@ -700,7 +723,9 @@ class App {
       return;
     }
 
-    // 3. Regular Paper Trade Events
+    // 3. Regular Paper Trade Events (strictly isolated to current authenticated user)
+    if (!this.isTradeOwnedByCurrentUser(trade)) return;
+
     if (eventType === 'INSERT') {
       if (trade.status === 'OPEN') {
         const exists = this.paperTrader.openPositions.some(p => p.id === trade.id);
@@ -741,7 +766,7 @@ class App {
           this.ui.updateOpenPositions(this.paperTrader.openPositions);
           this.ui.updateHeaderAccountHUD(this.paperTrader.getLiveEquity());
 
-          if (!this.isBooting) {
+          if (!this.isBooting && Date.now() > (this._bootQuietUntil || 0)) {
             this.ui.showToast('🚀 Order Executed', `${trade.asset} ${trade.direction} entered at $${entryP}. Live!`, 'success');
             if (this.voiceAssistant) this.voiceAssistant.speak(`${trade.asset} ${trade.direction} entered.`);
           }
@@ -757,19 +782,37 @@ class App {
           this.paperTrader.openPositions.splice(openIdx, 1);
         }
 
-        const isWin = trade.result === 'WIN';
-        const pnl = Number(trade.pnl_usd) || 0;
-        const pnlSign = pnl >= 0 ? '+' : '';
-        const exitP = Number(trade.exit_price || trade.target_price || trade.entry_price);
-        const formattedPrice = this.ui.formatPrice(exitP, '$');
-
-        // Refresh cloud ledger sync to populate Passbook and update Balance immediately
+        // Sync Passbook/Ledger FIRST, then verify trade exists in Passbook before notifying (zero phantom alerts)
         this.syncWithSupabaseCloud(false).then(() => {
-          if (!this.isBooting) {
-            const title = isWin ? '🎯 TARGET HIT!' : '🛑 STOP LOSS HIT!';
-            const msg = `${trade.asset} closed at ${formattedPrice} (${trade.result}). PnL: ${pnlSign}$${pnl}`;
+          const settledTrade = (this.paperTrader.trades || []).find(t => t.id === trade.id);
+          if (!settledTrade) return;
+          if (this._notifiedClosedTradeIds && this._notifiedClosedTradeIds.has(trade.id)) return;
+
+          if (!this.isBooting && Date.now() > (this._bootQuietUntil || 0)) {
+            this._notifiedClosedTradeIds?.add(trade.id);
+            const isWin = settledTrade.result === 'WIN';
+            const isLiq = settledTrade.result === 'LIQUIDATED';
+            const pnl = Number(settledTrade.pnlUSD || 0);
+            const pnlSign = pnl >= 0 ? '+' : '';
+            const exitP = Number(settledTrade.exitPrice || settledTrade.target || settledTrade.entry);
+            const formattedPrice = this.ui.formatPrice(exitP, '$');
+            const title = isWin ? '🎯 TARGET HIT!' : isLiq ? '⚠️ LIQUIDATION EXIT!' : '🛑 STOP LOSS HIT!';
+            const msg = `${settledTrade.asset} closed at ${formattedPrice} (${settledTrade.result}). PnL: ${pnlSign}$${pnl}`;
             this.ui.showToast(title, msg, isWin ? 'success' : 'danger');
-            if (this.voiceAssistant) this.voiceAssistant.speak(`${trade.asset} trade hit ${isWin ? 'Target' : 'Stop loss'}.`);
+            if (this.voiceAssistant) this.voiceAssistant.speak(`${settledTrade.asset} trade hit ${isWin ? 'Target' : isLiq ? 'Liquidation' : 'Stop loss'}.`);
+
+            const rStr = settledTrade.rMultiple !== undefined ? ` (${settledTrade.rMultiple >= 0 ? '+' : ''}${settledTrade.rMultiple}R)` : '';
+            this.ui.addNotification({
+              type: isWin ? 'target' : isLiq ? 'liquidation' : 'stop',
+              title: isWin
+                ? `Target Hit • ${settledTrade.asset} ${settledTrade.direction}`
+                : isLiq
+                  ? `Liquidated • ${settledTrade.asset} ${settledTrade.direction}`
+                  : `Stop Loss Hit • ${settledTrade.asset} ${settledTrade.direction}`,
+              message: `${pnlSign}$${pnl}${rStr} closed at ${formattedPrice}`,
+              tradeId: settledTrade.id,
+              timestamp: settledTrade.closedAt || Date.now()
+            });
           }
         }).catch(() => {});
       } else if (trade.status === 'OPEN') {
@@ -799,14 +842,13 @@ class App {
       const currentUser = this.authManager && this.authManager.getUser ? this.authManager.getUser() : null;
       const isOwner = currentUser && (currentUser.email === 'hsmcpl06@gmail.com' || (currentUser.name && currentUser.name.toLowerCase().includes('hemant')));
 
-      // Strict User Isolation + Universal Alpha Signals Access:
-      // - Authenticated users query strictly their personal trades + universal cloud signals
-      // - Unauthenticated users query guest trades + universal cloud signals
-      let userFilter;
+      // Query 1: User's personal portfolio trades + settings (NEVER crowded out by global SIGNAL_* rows)
+      // Query 2: Universal Alpha Radar SIGNAL_* rows (separate query so 1000-row cap never hides user trades)
+      let portfolioFilter;
       if (isAuth && !isOwner) {
-        userFilter = `or=(user_id.eq.${activeUserId},status.like.SIGNAL_*)`;
+        portfolioFilter = `user_id=eq.${encodeURIComponent(activeUserId)}`;
       } else {
-        userFilter = `or=(user_id.eq.${activeUserId},user_id.eq.guest_autopilot,status.like.SIGNAL_*)`;
+        portfolioFilter = `or=(user_id.eq.${encodeURIComponent(activeUserId)},user_id.eq.guest_autopilot)`;
       }
 
       const token = (this.authManager && typeof this.authManager.getAuthToken === 'function')
@@ -815,20 +857,32 @@ class App {
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const reqHeaders = {
+        'apikey': cfg.anonKey,
+        'Authorization': `Bearer ${token}`
+      };
 
-      const fetchLimit = 1000;
-      const res = await fetch(`${cfg.url}/rest/v1/paper_trades?select=*&${userFilter}&order=created_at.desc&limit=${fetchLimit}`, {
-        headers: {
-          'apikey': cfg.anonKey,
-          'Authorization': `Bearer ${token}`
-        },
-        signal: controller.signal
-      });
+      const [portfolioRes, signalsRes] = await Promise.all([
+        fetch(`${cfg.url}/rest/v1/paper_trades?select=*&${portfolioFilter}&order=created_at.desc&limit=1000`, {
+          headers: reqHeaders,
+          signal: controller.signal
+        }),
+        fetch(`${cfg.url}/rest/v1/paper_trades?select=*&status=like.SIGNAL_*&order=created_at.desc&limit=400`, {
+          headers: reqHeaders,
+          signal: controller.signal
+        }).catch(() => null)
+      ]);
       clearTimeout(timeoutId);
-      if (!res.ok) return;
+      if (!portfolioRes.ok) return;
 
-      const cloudTrades = await res.json();
-      if (!Array.isArray(cloudTrades)) return;
+      const portfolioRows = await portfolioRes.json();
+      if (!Array.isArray(portfolioRows)) return;
+      let signalRows = [];
+      if (signalsRes && signalsRes.ok) {
+        const parsedSigs = await signalsRes.json().catch(() => []);
+        if (Array.isArray(parsedSigs)) signalRows = parsedSigs;
+      }
+      const cloudTrades = [...portfolioRows, ...signalRows];
 
       let changed = false;
 
@@ -988,7 +1042,7 @@ class App {
 
       // 2. Authoritative Cloud-First Hydration for Closed Trades Ledger
       const newClosedTrades = [];
-      const seenClosedSignatures = new Set();
+      const seenTradeIds = new Set();
       const corruptedIdsToDelete = [...overflowOpenIdsToDelete];
       const tradesToHealInCloud = [];
 
@@ -996,6 +1050,12 @@ class App {
         if (ct.id && (ct.id.toLowerCase().includes('test') || ct.id.toLowerCase().includes('bat'))) continue;
         if (ct.asset === 'BTC' && Number(ct.entry_price) === 60000) continue;
         if (ct.asset === 'ETH' && Number(ct.entry_price) === 3000 && Math.abs(Number(ct.pnl_usd || 0)) < 0.01) continue;
+        if (seenTradeIds.has(ct.id)) continue;
+        seenTradeIds.add(ct.id);
+
+        if (this._pendingClosedTrades && this._pendingClosedTrades.has(ct.id)) {
+          this._pendingClosedTrades.delete(ct.id);
+        }
 
         let parsedMeta = {};
         if (ct.strategy) {
@@ -1003,11 +1063,6 @@ class App {
         }
         const openedAtTime = parsedMeta.openedAt || (ct.created_at ? new Date(ct.created_at).getTime() : Date.now());
         const closedAtTime = parsedMeta.closedAt || (ct.created_at ? new Date(ct.created_at).getTime() : Date.now());
-
-        const cloudDateStr = new Date(closedAtTime).toDateString();
-        const sig = `${ct.asset}_${ct.direction}_${Number(ct.entry_price)}_${cloudDateStr}`;
-        if (seenClosedSignatures.has(sig)) continue;
-        seenClosedSignatures.add(sig);
 
         const fee = Number(parsedMeta.feesUSD || parsedMeta.totalFeesUSD || 0);
         const riskUSD = Number(ct.risk_usd || 20);
@@ -1095,6 +1150,25 @@ class App {
         newClosedTrades.push(tradeObj);
         if (wasHealed) {
           tradesToHealInCloud.push(tradeObj);
+        }
+      }
+
+      // Preserve any locally closed trades not yet reflected in Supabase (prevents cloud sync race wiping Passbook entries)
+      if (this._pendingClosedTrades && this._pendingClosedTrades.size > 0) {
+        const toRetry = [];
+        for (const [pid, pTrade] of this._pendingClosedTrades.entries()) {
+          if (seenTradeIds.has(pid)) {
+            this._pendingClosedTrades.delete(pid);
+          } else {
+            seenTradeIds.add(pid);
+            newClosedTrades.push(pTrade);
+            toRetry.push(pTrade);
+            // Also remove from openPositions if cloud still had it as OPEN while local close is syncing
+            this.paperTrader.openPositions = this.paperTrader.openPositions.filter(op => op.id !== pid);
+          }
+        }
+        if (toRetry.length > 0) {
+          Promise.all(toRetry.map(t => this.syncTradeToSupabase(t))).catch(() => {});
         }
       }
 
@@ -1289,6 +1363,11 @@ class App {
       const closedTrades = this.paperTrader.updateLivePositions(currentPrices);
       if (closedTrades.length > 0) {
         closedTrades.forEach(({ pos, result, price }) => {
+          if (pos && pos.id) {
+            this._pendingClosedTrades?.set(pos.id, pos);
+            this._notifiedClosedTradeIds?.add(pos.id);
+          }
+
           const isWin = result === 'WIN';
           if (!isWin) {
             // REFINED COOLDOWN: 3-minute structural pause on LOSS (falling-knife / revenge trading guard)
@@ -1305,15 +1384,17 @@ class App {
           const isLiq = result === 'LIQUIDATED';
           const title = isWin ? '🎯 TARGET HIT!' : isLiq ? '⚠️ LIQUIDATION EXIT!' : '🛑 STOP LOSS HIT!';
           const formattedPrice = this.ui.formatPrice(price, '$');
-          const pnlSign = pos.unrealizedPnlUSD >= 0 ? '+' : '';
-          const msg = `${pos.asset} paper trade closed at ${formattedPrice} (${result}). PnL: ${pnlSign}$${pos.unrealizedPnlUSD}`;
+          const settledPnl = Number(pos.pnlUSD ?? pos.unrealizedPnlUSD ?? 0);
+          const settledR = pos.rMultiple ?? pos.unrealizedR;
+          const pnlSign = settledPnl >= 0 ? '+' : '';
+          const msg = `${pos.asset} paper trade closed at ${formattedPrice} (${result}). PnL: ${pnlSign}$${settledPnl}`;
           if (Date.now() > (this._bootQuietUntil || 0)) {
             this.ui.showToast(title, msg, isWin ? 'success' : 'danger');
             this.voiceAssistant.speak(`${pos.asset} trade hit ${isWin ? 'Target' : isLiq ? 'Liquidation' : 'Stop loss'}. Position closed.`);
           }
 
-          // Dispatch persistent notification
-          const rStr = pos.unrealizedR !== undefined ? ` (${pos.unrealizedR >= 0 ? '+' : ''}${pos.unrealizedR}R)` : '';
+          // Dispatch persistent notification with exact closedAt timestamp matching Passbook
+          const rStr = settledR !== undefined ? ` (${settledR >= 0 ? '+' : ''}${settledR}R)` : '';
           this.ui.addNotification({
             type: isWin ? 'target' : isLiq ? 'liquidation' : 'stop',
             title: isWin
@@ -1321,8 +1402,9 @@ class App {
               : isLiq
                 ? `Liquidated • ${pos.asset} ${pos.direction}`
                 : `Stop Loss Hit • ${pos.asset} ${pos.direction}`,
-            message: `${pnlSign}$${pos.unrealizedPnlUSD}${rStr} closed at ${formattedPrice}`,
-            tradeId: pos.id
+            message: `${pnlSign}$${settledPnl}${rStr} closed at ${formattedPrice}`,
+            tradeId: pos.id,
+            timestamp: pos.closedAt || Date.now()
           });
 
           if (this.signalEngine) {
@@ -1332,6 +1414,9 @@ class App {
           this.syncTradeToSupabase(pos).catch(() => { });
         });
         this.updateTradeJournalAndStats();
+        if (this.ui.currentSaaSPage === 'passbook' && this.ui.renderFinancialPassbook) {
+          this.ui.renderFinancialPassbook();
+        }
       }
     }
 
@@ -1727,6 +1812,10 @@ class App {
           const exitTime = Date.now();
           const closed = this.paperTrader.closePosition(pos.id, triggerReason, livePrice, exitTime);
           if (closed) {
+            if (closed.id) {
+              this._pendingClosedTrades?.set(closed.id, closed);
+              this._notifiedClosedTradeIds?.add(closed.id);
+            }
             this.setAssetCooldown(pos.asset, pos.direction, 3 * 60 * 1000);
             this.markSetupExhausted(pos.asset, pos.direction, pos.entry, pos.target, 30 * 60 * 1000);
 
@@ -1759,6 +1848,9 @@ class App {
             }
             this.syncTradeToSupabase(closed).catch(() => {});
             this.updateTradeJournalAndStats();
+            if (this.ui.currentSaaSPage === 'passbook' && this.ui.renderFinancialPassbook) {
+              this.ui.renderFinancialPassbook();
+            }
           }
         }
       }
@@ -2471,6 +2563,10 @@ class App {
   closeActiveTrade(tradeId) {
     const closed = this.paperTrader.closePosition(tradeId, 'MANUAL');
     if (closed) {
+      if (closed.id) {
+        this._pendingClosedTrades?.set(closed.id, closed);
+        this._notifiedClosedTradeIds?.add(closed.id);
+      }
       const pnlPrefix = closed.pnlUSD >= 0 ? '+' : '';
       this.ui.showToast('Trade Closed', `${closed.asset} manually closed. PnL: ${pnlPrefix}$${closed.pnlUSD} (${closed.rMultiple >= 0 ? '+' : ''}${closed.rMultiple}R).`, 'info');
       this.voiceAssistant.speak(`Trade closed. Realized profit ${closed.pnlUSD} dollars.`);
@@ -2480,11 +2576,15 @@ class App {
         type: isWin ? 'target' : 'stop',
         title: `Position Closed • ${closed.asset} ${closed.direction}`,
         message: `${pnlPrefix}$${closed.pnlUSD} (${closed.rMultiple >= 0 ? '+' : ''}${closed.rMultiple}R) at ${this.ui.formatPrice(closed.exitPrice)}`,
-        tradeId: closed.id
+        tradeId: closed.id,
+        timestamp: closed.closedAt || Date.now()
       });
 
       this.ui.updateOpenPositions(this.paperTrader.openPositions);
       this.updateTradeJournalAndStats();
+      if (this.ui.currentSaaSPage === 'passbook' && this.ui.renderFinancialPassbook) {
+        this.ui.renderFinancialPassbook();
+      }
       this.syncTradeToSupabase(closed);
       if (this.signalEngine) {
         this.signalEngine.onPositionClosed(closed);
@@ -2503,10 +2603,16 @@ class App {
       pos.currentPrice = p;
       livePrices[pos.asset] = p;
     }
-    this.paperTrader.updateLivePositions(livePrices);
-
-    const closedList = this.paperTrader.closeAllPositions('MANUAL');
+    const preClosed = this.paperTrader.updateLivePositions(livePrices).map(c => c.pos).filter(Boolean);
+    const manualClosed = this.paperTrader.closeAllPositions('MANUAL');
+    const closedList = [...preClosed, ...manualClosed];
     if (closedList && closedList.length > 0) {
+      for (const t of closedList) {
+        if (t && t.id) {
+          this._pendingClosedTrades?.set(t.id, t);
+          this._notifiedClosedTradeIds?.add(t.id);
+        }
+      }
       const totalPnL = closedList.reduce((sum, t) => sum + (Number(t.pnlUSD) || 0), 0);
       const isPositive = totalPnL >= 0;
       const pnlPrefix = isPositive ? '+' : '';
@@ -2525,13 +2631,17 @@ class App {
       this.ui.addNotification({
         type: isPositive ? 'target' : 'stop',
         title: `Panic Flatten • ${closedList.length} Positions Closed`,
-        message: `Closed all active positions at market LTP. Total Realized: ${pnlFormatted}`
+        message: `Closed all active positions at market LTP. Total Realized: ${pnlFormatted}`,
+        timestamp: Date.now()
       });
 
       this.ui.updateOpenPositions(this.paperTrader.openPositions);
       const liveMetrics = this.paperTrader.getLiveEquity();
       this.ui.updateHeaderAccountHUD(liveMetrics);
       this.updateTradeJournalAndStats();
+      if (this.ui.currentSaaSPage === 'passbook' && this.ui.renderFinancialPassbook) {
+        this.ui.renderFinancialPassbook();
+      }
 
       // Sync all closed trades to Supabase & SignalEngine, then clear any remaining stray OPEN backlog in Cloud
       await Promise.all(closedList.map(t => this.syncTradeToSupabase(t).catch(() => {})));
@@ -2646,17 +2756,26 @@ class App {
   }
 
   async syncTradeToSupabase(trade) {
+    if (!trade) return false;
+    if (trade.status === 'CLOSED' && trade.id) {
+      this._pendingClosedTrades?.set(trade.id, trade);
+    }
     try {
       const cfg = window.MONDAY_SUPABASE_CONFIG;
-      if (!cfg || !cfg.url || !cfg.anonKey || !trade) return;
+      if (!cfg || !cfg.url || !cfg.anonKey) return false;
       const activeUserId = this.authManager && this.authManager.getUserId ? this.authManager.getUserId() : 'guest_autopilot';
       const token = (this.authManager && typeof this.authManager.getAuthToken === 'function')
         ? await this.authManager.getAuthToken()
         : cfg.anonKey;
+      // Never downgrade an authenticated non-guest trade to guest_autopilot if JWT temporarily unavailable
+      if (activeUserId && activeUserId !== 'guest_autopilot' && token === cfg.anonKey) {
+        console.warn(`[App] Deferred Supabase sync for ${trade.id}: waiting for active user JWT.`);
+        return false;
+      }
       const effectiveUserId = (token === cfg.anonKey) ? 'guest_autopilot' : activeUserId;
 
       const payload = this.formatTradePayload(trade, effectiveUserId);
-      await fetch(`${cfg.url}/rest/v1/paper_trades`, {
+      const res = await fetch(`${cfg.url}/rest/v1/paper_trades`, {
         method: 'POST',
         headers: {
           'apikey': cfg.anonKey,
@@ -2666,8 +2785,18 @@ class App {
         },
         body: JSON.stringify(payload)
       });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        console.warn(`[App] Supabase trade upsert failed (${res.status}) for ${trade.id}:`, errText.slice(0, 160));
+        return false;
+      }
+      if (trade.status === 'CLOSED' && trade.id) {
+        this._pendingClosedTrades?.delete(trade.id);
+      }
+      return true;
     } catch (e) {
       console.warn('[App] Supabase trade sync offline/failed:', e.message);
+      return false;
     }
   }
 
@@ -2705,6 +2834,9 @@ class App {
       const token = (this.authManager && typeof this.authManager.getAuthToken === 'function')
         ? await this.authManager.getAuthToken()
         : cfg.anonKey;
+      if (activeUserId && activeUserId !== 'guest_autopilot' && token === cfg.anonKey) {
+        return;
+      }
       const effectiveUserId = (token === cfg.anonKey) ? 'guest_autopilot' : activeUserId;
 
       // 2. Reconcile paper trades

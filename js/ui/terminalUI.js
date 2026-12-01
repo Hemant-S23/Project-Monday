@@ -38,6 +38,16 @@ export class TerminalUI {
       Crypto: ['BTC', 'ETH', 'SOL', 'OP', 'DOGE', 'SUI', 'ALGO', 'ARB', 'INJ', 'UNI']
     };
 
+    // Display Currency State (USD canonical internally, display toggleable USD ⇄ INR @ 1 USD = 85 INR)
+    this.USD_TO_INR_RATE = 85;
+    let savedCurrency = 'USD';
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem('monday_display_currency') === 'INR') {
+        savedCurrency = 'INR';
+      }
+    } catch (e) {}
+    this.displayCurrency = savedCurrency;
+
     // Financial Passbook & Calendar Filter State
     this.passbookCurrentMonth = 'THIS_MONTH';
     this.passbookFilterType = 'ALL';
@@ -47,6 +57,8 @@ export class TerminalUI {
 
     this.bindEvents();
     this.bindDerivativesOrderDesk();
+    this.bindCurrencyToggles();
+    this.syncCurrencyToggleUI();
 
     // Initialize Trade & Alert Notification Center
     this.notificationManager = new NotificationManager();
@@ -54,6 +66,140 @@ export class TerminalUI {
 
     // Start Live Context Radar & Historical Telemetry Ticker (Real-Time Timestamps)
     this.startContextTelemetryTicker();
+  }
+
+  isINR() {
+    return this.displayCurrency === 'INR';
+  }
+
+  getDisplayRate() {
+    return this.isINR() ? this.USD_TO_INR_RATE : 1;
+  }
+
+  getDisplaySymbol() {
+    return this.isINR() ? '₹' : '$';
+  }
+
+  formatMoney(usdAmount, { signed = false, decimals = 2 } = {}) {
+    const raw = Number(usdAmount);
+    const safeUSD = (!isFinite(raw) || isNaN(raw)) ? 0 : raw;
+    const converted = safeUSD * this.getDisplayRate();
+    const locale = this.isINR() ? 'en-IN' : 'en-US';
+    const absFormatted = Math.abs(converted).toLocaleString(locale, {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals
+    });
+    const sym = this.getDisplaySymbol();
+    if (signed) {
+      return `${converted >= 0 ? '+' : '-'}${sym}${absFormatted}`;
+    }
+    return `${converted < 0 ? '-' : ''}${sym}${absFormatted}`;
+  }
+
+  bindCurrencyToggles() {
+    const ids = ['btn_currency_toggle', 'drawer_currency_toggle', 'sidebar_currency_toggle'];
+    ids.forEach(id => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const opt = e.target.closest('.curr-opt');
+        const targetCurr = opt && opt.dataset.curr
+          ? opt.dataset.curr
+          : (this.isINR() ? 'USD' : 'INR');
+        if (targetCurr !== this.displayCurrency) {
+          this.setDisplayCurrency(targetCurr, true);
+        } else {
+          this.setDisplayCurrency(this.isINR() ? 'USD' : 'INR', true);
+        }
+      });
+    });
+  }
+
+  syncCurrencyToggleUI() {
+    const isInr = this.isINR();
+    const ids = ['btn_currency_toggle', 'drawer_currency_toggle', 'sidebar_currency_toggle'];
+    ids.forEach(id => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.setAttribute('aria-checked', isInr ? 'true' : 'false');
+      btn.classList.toggle('inr-active', isInr);
+      btn.querySelectorAll('.curr-opt').forEach(opt => {
+        opt.classList.toggle('active', opt.dataset.curr === this.displayCurrency);
+      });
+    });
+
+    // Update static Settings Reset labels to match active currency
+    const resetTitle = document.getElementById('settings_reset_title');
+    const resetDesc = document.getElementById('settings_reset_desc');
+    const resetBtnLbl = document.getElementById('settings_reset_btn_label');
+    const baseStr = this.formatMoney(2000, { decimals: 0 });
+    if (resetTitle) resetTitle.textContent = `Reset Paper Balance (${baseStr} Baseline)`;
+    if (resetDesc) resetDesc.textContent = `Purge all simulated glitch trades and restore initial account equity to ${baseStr}.`;
+    if (resetBtnLbl) resetBtnLbl.textContent = `Reset to ${baseStr}`;
+
+    // Update Auto-Pilot Settings modal currency hint/affix if open or initialized
+    const apModal = document.getElementById('modal_autopilot_settings');
+    if (apModal) {
+      const affix = apModal.querySelector('.input-with-affix .input-affix');
+      if (affix) affix.textContent = '$';
+    }
+
+    // Update Order Desk Margin box affix, unit & displayed value
+    const marginAffix = document.getElementById('order_margin_affix');
+    const marginUnit = document.getElementById('order_margin_unit');
+    const marginInput = document.getElementById('order_margin_usdt');
+    if (marginAffix) marginAffix.textContent = this.getDisplaySymbol();
+    if (marginUnit) marginUnit.textContent = this.displayCurrency;
+    if (marginInput && this.orderState) {
+      const dispVal = isInr
+        ? Math.round(Number(this.orderState.marginUSD || 20) * this.USD_TO_INR_RATE)
+        : +Number(this.orderState.marginUSD || 20).toFixed(2);
+      marginInput.value = dispVal;
+      marginInput.min = isInr ? String(this.USD_TO_INR_RATE) : '1';
+      marginInput.step = isInr ? '50' : '1';
+    }
+  }
+
+  setDisplayCurrency(currency, syncCloud = true) {
+    const next = currency === 'INR' ? 'INR' : 'USD';
+    this.displayCurrency = next;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('monday_display_currency', next);
+      }
+    } catch (e) {}
+
+    this.syncCurrencyToggleUI();
+
+    if (this._lastLiveMetrics) {
+      this.updateHeaderAccountHUD(this._lastLiveMetrics);
+    }
+    this.refreshDerivativesOrderDesk();
+    if (this._lastPositions) {
+      this.updateOpenPositions(this._lastPositions, true);
+      if (this.currentSaaSPage === 'positions') {
+        this.renderPositionsPage(this._lastPositions, true);
+      }
+    }
+    if (this._lastAnalytics && this._lastTrades) {
+      this.updateJournalAndAnalytics(this._lastAnalytics, this._lastTrades);
+    }
+    if (typeof this.renderFinancialPassbook === 'function') {
+      this.renderFinancialPassbook();
+    }
+    if (this._lastRiskParams) {
+      this.updateRiskParameters(this._lastRiskParams);
+    }
+    const rModal = document.getElementById('modal_r_explainer');
+    if (rModal && rModal.style.display === 'flex') {
+      this.updateRExplainerModal();
+    }
+
+    if (syncCloud && this.callbacks && typeof this.callbacks.onCurrencyChange === 'function') {
+      this.callbacks.onCurrencyChange(next);
+    }
   }
 
   getStarredAssets(market = this.currentMarket) {
@@ -1753,7 +1899,7 @@ export class TerminalUI {
     if (btnApplyRecommended) {
       btnApplyRecommended.addEventListener('click', () => {
         populateForm(RECOMMENDED_SETTINGS);
-        this.showToast('⭐ MONDAY Preset Applied', '$20 Margin @ 20x, Max 2 Trades, 75% Conf, 1:3.0 RR, Event Shield ON', 'success');
+        this.showToast('⭐ MONDAY Preset Applied', `${this.formatMoney(20, { decimals: 0 })} Margin @ 20x, Max 2 Trades, 75% Conf, 1:3.0 RR, Event Shield ON`, 'success');
       });
     }
 
@@ -1791,7 +1937,7 @@ export class TerminalUI {
         }
         this.showToast(
           '⚙️ Standards Saved',
-          `Auto-Pilot updated: $${marginUSD} Margin @ ${leverage}x | Max ${maxTrades} Trades | Shield: ${eventShieldEnabled ? 'ON' : 'OFF'}`,
+          `Auto-Pilot updated: ${this.formatMoney(marginUSD, { decimals: 0 })} Margin @ ${leverage}x | Max ${maxTrades} Trades | Shield: ${eventShieldEnabled ? 'ON' : 'OFF'}`,
           'success'
         );
       });
@@ -2228,10 +2374,11 @@ export class TerminalUI {
       });
     });
 
-    // 4. Dual Size Inputs (Margin USD <-> Coin Qty Sync)
+    // 4. Dual Size Inputs (Margin USD/INR <-> Coin Qty Sync)
     if (marginInput) {
       marginInput.addEventListener('input', (e) => {
-        const m = parseFloat(e.target.value) || 0;
+        const typedVal = parseFloat(e.target.value) || 0;
+        const m = typedVal / this.getDisplayRate();
         this.orderState.marginUSD = m;
         const entry = this.orderState.entryPrice || 1;
         const qty = this.derivativesEngine.calcQuantityFromMargin(m, this.orderState.leverage, entry);
@@ -2247,7 +2394,9 @@ export class TerminalUI {
         const notional = q * entry;
         const m = this.derivativesEngine.calcRequiredMargin(notional, this.orderState.leverage);
         this.orderState.marginUSD = m;
-        if (marginInput) marginInput.value = m;
+        if (marginInput) {
+          marginInput.value = this.isINR() ? Math.round(m * this.USD_TO_INR_RATE) : +m.toFixed(2);
+        }
         this.refreshDerivativesOrderDesk();
       });
     }
@@ -2261,7 +2410,11 @@ export class TerminalUI {
         const avail = this.orderState.availableBalance || 2000;
         const calculatedMargin = +((avail * pct) / 100).toFixed(2);
         this.orderState.marginUSD = Math.max(1, calculatedMargin);
-        if (marginInput) marginInput.value = this.orderState.marginUSD;
+        if (marginInput) {
+          marginInput.value = this.isINR()
+            ? Math.round(this.orderState.marginUSD * this.USD_TO_INR_RATE)
+            : this.orderState.marginUSD;
+        }
         // Recalculate Qty
         const entry = this.orderState.entryPrice || 1;
         const qty = this.derivativesEngine.calcQuantityFromMargin(this.orderState.marginUSD, this.orderState.leverage, entry);
@@ -2357,7 +2510,7 @@ export class TerminalUI {
     // Keep left desk Available Margin indicator in sync
     const orderAvail = document.getElementById('order_avail_balance');
     if (orderAvail && this.orderState && this.orderState.availableBalance !== undefined) {
-      orderAvail.textContent = `$${Number(this.orderState.availableBalance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      orderAvail.textContent = this.formatMoney(this.orderState.availableBalance);
     }
 
     // Enable/disable chips above max leverage
@@ -2388,31 +2541,29 @@ export class TerminalUI {
     const slRoeEl = document.getElementById('order_sl_roe');
     const execLabel = document.getElementById('exec_btn_label');
 
-    const curr = '$';
-
-    if (costEl) costEl.textContent = `${curr}${Number(telemetry.marginUSD).toFixed(2)}`;
-    if (notionalEl) notionalEl.textContent = `${curr}${Number(telemetry.notionalUSD).toFixed(2)}`;
+    if (costEl) costEl.textContent = this.formatMoney(telemetry.marginUSD);
+    if (notionalEl) notionalEl.textContent = this.formatMoney(telemetry.notionalUSD);
     if (liqEl) liqEl.textContent = telemetry.liquidationPrice > 0 ? this.formatPrice(telemetry.liquidationPrice) : 'N/A';
     if (rrEl) rrEl.textContent = telemetry.rrRatio > 0 ? `1:${Number(telemetry.rrRatio).toFixed(2)}` : '1:2.65';
 
     const feeEl = document.getElementById('slip_est_fee');
     if (feeEl) {
-      feeEl.textContent = `${curr}${Number(telemetry.estDeltaFeeUSD || 0).toFixed(2)} (Delta 0.05%)`;
+      feeEl.textContent = `${this.formatMoney(telemetry.estDeltaFeeUSD || 0)} (Delta 0.05%)`;
     }
 
     if (tpRoeEl) {
       const tpRoeFormatted = Number(telemetry.tpROE).toFixed(2);
-      const tpPnLFormatted = Number(telemetry.tpPnL).toFixed(2);
-      tpRoeEl.textContent = telemetry.tpROE > 0 
-        ? `+${tpRoeFormatted}% ROE (+${curr}${tpPnLFormatted})`
+      const tpPnLFormatted = this.formatMoney(Math.abs(Number(telemetry.tpPnL)), { signed: false });
+      tpRoeEl.textContent = telemetry.tpROE > 0
+        ? `+${tpRoeFormatted}% ROE (+${tpPnLFormatted})`
         : '+0.00% ROE';
     }
 
     if (slRoeEl) {
       const slRoeFormatted = Number(telemetry.slROE).toFixed(2);
-      const slPnLFormatted = Number(Math.abs(telemetry.slPnL)).toFixed(2);
-      slRoeEl.textContent = telemetry.slROE !== 0 
-        ? `${slRoeFormatted}% ROE (-${curr}${slPnLFormatted})`
+      const slPnLFormatted = this.formatMoney(Math.abs(Number(telemetry.slPnL)), { signed: false });
+      slRoeEl.textContent = telemetry.slROE !== 0
+        ? `${slRoeFormatted}% ROE (-${slPnLFormatted})`
         : '-0.00% ROE';
     }
 
@@ -3104,7 +3255,7 @@ export class TerminalUI {
           <span style="color:#34d399;">FILLED at ${entryFormatted}</span>
         </div>
         <div class="decision-action-sub">
-          Risk Allocation: $${decision.riskUSD || '20.00'} (${((1 / maxTrades) * 2).toFixed(1)}% Account Risk) • ${decision.leverage || 20}x Lev • Active Portfolio: ${decision.openCount}/${maxTrades}
+          Risk Allocation: ${this.formatMoney(decision.riskUSD || 20)} (${((1 / maxTrades) * 2).toFixed(1)}% Account Risk) • ${decision.leverage || 20}x Lev • Active Portfolio: ${decision.openCount}/${maxTrades}
         </div>
       `;
 
@@ -3510,6 +3661,7 @@ export class TerminalUI {
 
   updateRiskParameters(riskParams) {
     if (!riskParams) return;
+    this._lastRiskParams = riskParams;
 
     const entryEl = document.getElementById('calc_entry');
     const slEl = document.getElementById('calc_sl');
@@ -3536,7 +3688,7 @@ export class TerminalUI {
     if (tpEl) tpEl.textContent = this.formatPrice(riskParams.target, currSym);
     if (posSizeEl) posSizeEl.textContent = `${riskParams.positionSizeCoins} ${unit}`;
     if (maxRiskEl) {
-      const riskVal = `$${riskParams.maxRiskUSD}`;
+      const riskVal = this.formatMoney(riskParams.maxRiskUSD);
       maxRiskEl.textContent = `${riskVal} (1.0%)`;
     }
     if (rrEl) {
@@ -3649,12 +3801,12 @@ export class TerminalUI {
     }
   }
 
-  updateOpenPositions(positions) {
+  updateOpenPositions(positions, forceRebuild = false) {
     this._lastPositions = positions || [];
     const navBadge = document.getElementById('saas_pos_badge');
     if (navBadge) navBadge.textContent = this._lastPositions.length;
     if (this.currentSaaSPage === 'positions') {
-      this.renderPositionsPage(this._lastPositions);
+      this.renderPositionsPage(this._lastPositions, forceRebuild);
     }
 
     const container = document.getElementById('open_positions_list');
@@ -3687,7 +3839,7 @@ export class TerminalUI {
     const existingCards = Array.from(container.querySelectorAll('.position-card'));
     const existingIds = existingCards.map(c => c.dataset.tradeId).filter(Boolean);
     const newIds = positions.map(p => String(p.id));
-    const isSameStructure = existingIds.length > 0 && existingIds.length === newIds.length && existingIds.every((id, idx) => id === newIds[idx]);
+    const isSameStructure = !forceRebuild && existingIds.length > 0 && existingIds.length === newIds.length && existingIds.every((id, idx) => id === newIds[idx]);
 
     if (isSameStructure) {
       positions.forEach(pos => {
@@ -3713,7 +3865,7 @@ export class TerminalUI {
         const pnlChip = card.querySelector('.pos-pnl-chip');
         if (pnlChip) {
           pnlChip.className = `pos-pnl-chip ${isPos ? 'bullish' : 'bearish'}`;
-          pnlChip.textContent = `${isPos ? '+' : ''}$${unPnl.toFixed(2)} (${isPos ? '+' : ''}${roe}%)`;
+          pnlChip.textContent = `${this.formatMoney(unPnl, { signed: true })} (${isPos ? '+' : ''}${roe}%)`;
         }
 
         // Update Mark price in summary
@@ -3775,7 +3927,7 @@ export class TerminalUI {
 
               <div class="strip-pnl-wrapper">
                 <span class="pos-pnl-chip ${isPos ? 'bullish' : 'bearish'}" title="Floating PnL & Return on Equity">
-                  ${isPos ? '+' : ''}$${unPnl.toFixed(2)} (${isPos ? '+' : ''}${roe}%)
+                  ${this.formatMoney(unPnl, { signed: true })} (${isPos ? '+' : ''}${roe}%)
                 </span>
                 <i class="ph ph-caret-down strip-expand-caret"></i>
               </div>
@@ -3820,9 +3972,9 @@ export class TerminalUI {
               <div class="pos-grid-cell" data-metric="mark"><span class="lbl">Mark Price</span><span class="val highlight">${this.formatPrice(curP)}</span></div>
               <div class="pos-grid-cell" data-metric="liq"><span class="lbl">Est. Liq Price</span><span class="val text-warning">${liqText}</span></div>
               <div class="pos-grid-cell" data-metric="size"><span class="lbl">Size</span><span class="val">${pos.positionSize} ${pos.asset}</span></div>
-              <div class="pos-grid-cell" data-metric="margin"><span class="lbl">Margin / Notional</span><span class="val">$${pos.marginUSD || pos.riskUSD} / $${pos.notionalUSD || (pos.entry * pos.positionSize).toFixed(0)}</span></div>
+              <div class="pos-grid-cell" data-metric="margin"><span class="lbl">Margin / Notional</span><span class="val">${this.formatMoney(pos.marginUSD || pos.riskUSD)} / ${this.formatMoney(pos.notionalUSD || (pos.entry * pos.positionSize), { decimals: 0 })}</span></div>
               <div class="pos-grid-cell" data-metric="rr"><span class="lbl">RR Ratio</span><span class="val">1:${pos.rrRatio}</span></div>
-              <div class="pos-grid-cell" data-metric="fees"><span class="lbl">Est. Fees (GST)</span><span class="val text-muted">-$${Number(pos.feesUSD || 0).toFixed(2)}</span></div>
+              <div class="pos-grid-cell" data-metric="fees"><span class="lbl">Est. Fees (GST)</span><span class="val text-muted">${this.formatMoney(-Math.abs(Number(pos.feesUSD || 0)), { signed: true })}</span></div>
               <div class="pos-grid-cell" data-metric="strategy"><span class="lbl">Execution Mode</span><span class="val text-muted">${pos.strategy || `${lev}x Isolated`}</span></div>
             </div>
 
@@ -3878,6 +4030,7 @@ export class TerminalUI {
 
   updateHeaderAccountHUD(liveMetrics) {
     if (!liveMetrics) return;
+    this._lastLiveMetrics = liveMetrics;
 
     const labelEl = document.getElementById('header_balance_label');
     const balEl = document.getElementById('header_balance');
@@ -3894,14 +4047,14 @@ export class TerminalUI {
         const safeEquity = (liveMetrics.equity !== null && !isNaN(liveMetrics.equity) && isFinite(liveMetrics.equity))
           ? liveMetrics.equity
           : (Number(liveMetrics.balance) || 2000.0);
-        balEl.textContent = `$${safeEquity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        balEl.textContent = this.formatMoney(safeEquity);
       }
       if (liveChip && liveText) {
         liveChip.style.display = 'inline-flex';
         const unPnl = Number(liveMetrics.unrealizedPnlUSD || 0);
         const unR = Number(liveMetrics.unrealizedR || 0);
         const isPos = unPnl >= 0;
-        liveText.textContent = `${isPos ? '+' : ''}$${unPnl.toFixed(2)} (${isPos ? '+' : ''}${unR.toFixed(2)}R)`;
+        liveText.textContent = `${this.formatMoney(unPnl, { signed: true })} (${isPos ? '+' : ''}${unR.toFixed(2)}R)`;
         liveChip.className = `account-live-chip ${isPos ? 'bullish' : 'bearish'}`;
       }
       if (pill) pill.classList.add('in-position');
@@ -3912,7 +4065,7 @@ export class TerminalUI {
         const safeBalance = (liveMetrics.balance !== null && !isNaN(liveMetrics.balance) && isFinite(liveMetrics.balance))
           ? liveMetrics.balance
           : 2000.0;
-        balEl.textContent = `$${safeBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        balEl.textContent = this.formatMoney(safeBalance);
       }
       if (liveChip) liveChip.style.display = 'none';
       if (pill) pill.classList.remove('in-position');
@@ -3923,7 +4076,7 @@ export class TerminalUI {
       const eqVal = (liveMetrics.equity !== null && !isNaN(liveMetrics.equity) && isFinite(liveMetrics.equity))
         ? liveMetrics.equity
         : (Number(liveMetrics.balance) || 2000.0);
-      sidebarEquity.textContent = `$${eqVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      sidebarEquity.textContent = this.formatMoney(eqVal);
     }
 
     // Always update net R and PnL
@@ -3939,7 +4092,7 @@ export class TerminalUI {
     }
     if (pnlUsdEl) {
       const isPos = activeTotalPnl >= 0;
-      pnlUsdEl.textContent = `(${isPos ? '+' : ''}$${activeTotalPnl.toFixed(2)})`;
+      pnlUsdEl.textContent = `(${this.formatMoney(activeTotalPnl, { signed: true })})`;
       pnlUsdEl.className = `r-usd-val ${isPos ? 'bullish' : 'bearish'}`;
     }
 
@@ -3960,7 +4113,7 @@ export class TerminalUI {
     // 1. Order Desk Live Available Margin Element
     const orderAvail = document.getElementById('order_avail_balance');
     if (orderAvail) {
-      orderAvail.textContent = `$${availMargin.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      orderAvail.textContent = this.formatMoney(availMargin);
     }
 
     // 2. Live Portfolio & Margin Snapshot in Profile Popover Hub
@@ -3970,13 +4123,13 @@ export class TerminalUI {
 
     if (popoverEquity) {
       const eq = liveMetrics.equity !== undefined ? liveMetrics.equity : liveMetrics.balance;
-      popoverEquity.textContent = `$${Number(eq).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      popoverEquity.textContent = this.formatMoney(eq);
     }
     if (popoverAvail) {
-      popoverAvail.textContent = `$${availMargin.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      popoverAvail.textContent = this.formatMoney(availMargin);
     }
     if (popoverMargin) {
-      popoverMargin.textContent = `$${usedMargin.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      popoverMargin.textContent = this.formatMoney(usedMargin);
     }
 
     // 3. Live Mobile Drawer Balance Cards
@@ -3985,13 +4138,13 @@ export class TerminalUI {
     const dMargin = document.getElementById('drawer_used_margin');
     if (dEquity) {
       const eq = liveMetrics.equity !== undefined ? liveMetrics.equity : liveMetrics.balance;
-      dEquity.textContent = `$${Number(eq).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      dEquity.textContent = this.formatMoney(eq);
     }
     if (dAvail) {
-      dAvail.textContent = `$${availMargin.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      dAvail.textContent = this.formatMoney(availMargin);
     }
     if (dMargin) {
-      dMargin.textContent = `$${usedMargin.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      dMargin.textContent = this.formatMoney(usedMargin);
     }
   }
 
@@ -4004,24 +4157,26 @@ export class TerminalUI {
     const bulletLoss = document.getElementById('r_bullet_loss');
     const bulletLive = document.getElementById('r_bullet_live');
 
+    const marginFmt = this.formatMoney(marginUSD);
     if (rCallout) {
-      rCallout.textContent = `1R = 1 Trade par active risk unit (Configured Margin: $${marginUSD.toFixed(2)})`;
+      rCallout.textContent = `1R = 1 Trade par active risk unit (Configured Margin: ${marginFmt})`;
     }
 
     const headerR = document.getElementById('header_total_r')?.textContent?.trim() || '+0.00R';
-    const headerPnl = document.getElementById('header_pnl_usd')?.textContent?.trim() || '($0.00)';
+    const headerPnl = document.getElementById('header_pnl_usd')?.textContent?.trim() || `(${this.formatMoney(0)})`;
 
     if (rHeadingVal) {
       rHeadingVal.textContent = headerR !== '+0.00R' ? `"${headerR}"` : `"R-Multiple"`;
     }
 
-    const winExampleUSD = (marginUSD * 2.0).toFixed(2);
+    const winExampleUSD = marginUSD * 2.0;
+    const winExampleFmt = this.formatMoney(winExampleUSD, { signed: true });
     if (bulletWin) {
-      bulletWin.innerHTML = `Agar kisi trade par aapka <b>$${marginUSD.toFixed(2)}</b> ka Stop Loss hai aur aap <strong>+$${winExampleUSD} profit</strong> banate ho, toh wo <strong>+2.0R</strong> hota hai (+$${winExampleUSD} ÷ $${marginUSD.toFixed(2)}).`;
+      bulletWin.innerHTML = `Agar kisi trade par aapka <b>${marginFmt}</b> ka Stop Loss hai aur aap <strong>${winExampleFmt} profit</strong> banate ho, toh wo <strong>+2.0R</strong> hota hai (${winExampleFmt} ÷ ${marginFmt}).`;
     }
 
     if (bulletLoss) {
-      bulletLoss.innerHTML = `Agar trade Stop Loss hit karti hai, toh strictly <strong>-1.0R (-$${marginUSD.toFixed(2)})</strong> risk unit loss limit hoti hai.`;
+      bulletLoss.innerHTML = `Agar trade Stop Loss hit karti hai, toh strictly <strong>-1.0R (-${marginFmt})</strong> risk unit loss limit hoti hai.`;
     }
 
     if (bulletLive) {
@@ -4029,9 +4184,9 @@ export class TerminalUI {
       const parsedR = parseFloat(headerR) || 0;
       if (Math.abs(parsedR) > 0.001) {
         const isPos = parsedR >= 0;
-        bulletLive.innerHTML = `Header me <strong>${headerR}</strong> ka matlab hai ki aapne apne 1R risk ($${marginUSD.toFixed(2)}) ke mutabiq <strong>${cleanPnl} net ${isPos ? 'gain' : 'drawdown'}</strong> banaya hai!`;
+        bulletLive.innerHTML = `Header me <strong>${headerR}</strong> ka matlab hai ki aapne apne 1R risk (${marginFmt}) ke mutabiq <strong>${cleanPnl} net ${isPos ? 'gain' : 'drawdown'}</strong> banaya hai!`;
       } else {
-        bulletLive.innerHTML = `<strong>R-Multiple Formula:</strong> <code>Total Net PnL ÷ Configured 1R Margin ($${marginUSD.toFixed(2)}) = Current Session R</code>.`;
+        bulletLive.innerHTML = `<strong>R-Multiple Formula:</strong> <code>Total Net PnL ÷ Configured 1R Margin (${marginFmt}) = Current Session R</code>.`;
       }
     }
   }
@@ -4591,14 +4746,14 @@ export class TerminalUI {
     const mPf = document.getElementById('modal_stat_pf');
     const mStreak = document.getElementById('modal_stat_streak');
 
-    if (mBal) mBal.textContent = `$${analytics.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    if (mBal) mBal.textContent = this.formatMoney(analytics.balance);
     if (mTrades) mTrades.textContent = `${analytics.totalTrades} (${analytics.winCount}W / ${analytics.lossCount}L)`;
     if (mWinRate) mWinRate.textContent = `${analytics.winRate}%`;
-    if (mTotalR) mTotalR.textContent = `${analytics.totalR >= 0 ? '+' : ''}${analytics.totalR}R (${analytics.totalPnlUSD >= 0 ? '+' : ''}$${analytics.totalPnlUSD})`;
+    if (mTotalR) mTotalR.textContent = `${analytics.totalR >= 0 ? '+' : ''}${analytics.totalR}R (${this.formatMoney(analytics.totalPnlUSD, { signed: true })})`;
     if (mPf) mPf.textContent = `${analytics.profitFactor}`;
     if (mStreak) mStreak.textContent = `${analytics.maxLosingStreak}`;
     const mFees = document.getElementById('modal_stat_fees');
-    if (mFees) mFees.textContent = `-$${Number(analytics.totalFeesUSD || 0).toFixed(2)}`;
+    if (mFees) mFees.textContent = this.formatMoney(-Math.abs(Number(analytics.totalFeesUSD || 0)), { signed: true });
 
     // Journal Trades Table / Cards
     const tableBody = document.getElementById('journal_trades_tbody');
@@ -4623,8 +4778,8 @@ export class TerminalUI {
           <td>1:${t.rrRatio}</td>
           <td><span class="result-tag ${resultClass}">${t.result} (${t.rMultiple >= 0 ? '+' : ''}${t.rMultiple}R)</span></td>
           <td>
-            <span class="pnl-val ${resultClass}">${t.pnlUSD >= 0 ? '+' : ''}$${t.pnlUSD}</span>
-            <div style="font-size: 0.65rem; color: var(--text-muted);">(Fee: -$${Number(t.totalFeesUSD || t.feesUSD || 0).toFixed(2)})</div>
+            <span class="pnl-val ${resultClass}">${this.formatMoney(t.pnlUSD, { signed: true })}</span>
+            <div style="font-size: 0.65rem; color: var(--text-muted);">(Fee: ${this.formatMoney(-Math.abs(Number(t.totalFeesUSD || t.feesUSD || 0)), { signed: true })})</div>
           </td>
         </tr>
       `;
@@ -4737,7 +4892,7 @@ export class TerminalUI {
       let dotHtml = '';
       if (tradeStat) {
         const dotClass = tradeStat.pnl > 0 ? 'profit' : tradeStat.pnl < 0 ? 'loss' : 'neutral';
-        dotHtml = `<span class="cal-day-dot ${dotClass}" title="${tradeStat.count} trade(s), Net: $${tradeStat.pnl.toFixed(2)}"></span>`;
+        dotHtml = `<span class="cal-day-dot ${dotClass}" title="${tradeStat.count} trade(s), Net: ${this.formatMoney(tradeStat.pnl, { signed: true })}"></span>`;
       }
 
       gridHtml += `
@@ -4856,13 +5011,7 @@ export class TerminalUI {
     this.renderYearbookHeatmap(this._lastLedgerTrades);
 
     // 2. Update 4-Pillar Financial Audit Grid
-    const formatSignedCurrency = (val) => {
-      const num = Number(val) || 0;
-      const absFormatted = Math.abs(num).toFixed(2);
-      if (num > 0) return `+$${absFormatted}`;
-      if (num < 0) return `-$${absFormatted}`;
-      return `$0.00`;
-    };
+    const formatSignedCurrency = (val) => this.formatMoney(val, { signed: true });
 
     if (grossEl) {
       grossEl.textContent = formatSignedCurrency(ledger.totalGrossPnl);
@@ -4870,11 +5019,11 @@ export class TerminalUI {
     }
 
     if (brokerageEl) {
-      brokerageEl.textContent = `-$${ledger.totalBrokerage.toFixed(2)}`;
+      brokerageEl.textContent = this.formatMoney(-Math.abs(Number(ledger.totalBrokerage || 0)), { signed: true });
     }
 
     if (gstEl) {
-      gstEl.textContent = `-$${ledger.totalGST.toFixed(2)}`;
+      gstEl.textContent = this.formatMoney(-Math.abs(Number(ledger.totalGST || 0)), { signed: true });
     }
 
     if (netEl) {
@@ -4937,11 +5086,11 @@ export class TerminalUI {
       if (dSplit) dSplit.textContent = `(${winsToday}W / ${lossesToday}L)`;
       if (dNet) {
         const isPos = netPnlToday >= 0;
-        dNet.textContent = `${isPos ? '+' : '-'}$${Math.abs(netPnlToday).toFixed(2)} (${netRToday >= 0 ? '+' : ''}${netRToday.toFixed(1)}R)`;
+        dNet.textContent = `${this.formatMoney(netPnlToday, { signed: true })} (${netRToday >= 0 ? '+' : ''}${netRToday.toFixed(1)}R)`;
         dNet.className = `daily-net-val ${isPos ? 'text-bullish' : 'negative'}`;
       }
       if (dCharges) {
-        dCharges.textContent = `-$${chargesToday.toFixed(2)} Fees`;
+        dCharges.textContent = `${this.formatMoney(-Math.abs(chargesToday), { signed: true })} Fees`;
       }
     }
 
@@ -5053,7 +5202,7 @@ export class TerminalUI {
         }
 
         const dayStat = dayTotals[tradeDateKey];
-        const dayPnlFormatted = dayStat ? (dayStat.pnl >= 0 ? `+$${dayStat.pnl.toFixed(2)}` : `-$${Math.abs(dayStat.pnl).toFixed(2)}`) : '';
+        const dayPnlFormatted = dayStat ? this.formatMoney(dayStat.pnl, { signed: true }) : '';
         const dayPnlClass = dayStat && dayStat.pnl >= 0 ? 'text-bullish' : 'text-bearish';
 
         dividerHtml = `
@@ -5112,11 +5261,7 @@ export class TerminalUI {
         reasonLabel = isNetProfit ? '🎯 Take Profit Hit' : isLoss ? '🛑 Stop Loss Hit' : '✋ Closed';
       }
 
-      const formattedAmount = isNetProfit
-        ? `+$${netPnl.toFixed(2)}`
-        : isLoss
-          ? `-$${Math.abs(netPnl).toFixed(2)}`
-          : `$${netPnl.toFixed(2)}`;
+      const formattedAmount = this.formatMoney(netPnl, { signed: true });
 
       return `
         ${dividerHtml}
@@ -5154,7 +5299,7 @@ export class TerminalUI {
                 <span class="txn-net-amount ${typeClass}">
                   ${formattedAmount}
                 </span>
-                ${postBal !== null ? `<span class="txn-post-balance"><span class="bal-lbl">Bal:</span> <b class="bal-val">$${postBal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></span>` : ''}
+                ${postBal !== null ? `<span class="txn-post-balance"><span class="bal-lbl">Bal:</span> <b class="bal-val">${this.formatMoney(postBal)}</b></span>` : ''}
               </div>
               <i class="ph ph-caret-down txn-chevron"></i>
             </div>
@@ -5187,19 +5332,19 @@ export class TerminalUI {
             <div class="receipt-itemized-list">
               <div class="receipt-line">
                 <span>Gross Trading PnL (E: $${Number(trade.entry).toLocaleString()} → M: $${Number(trade.exitPrice || trade.entry).toLocaleString()})</span>
-                <span class="val ${isGrossProfit ? 'text-bullish' : isLoss ? 'text-bearish' : ''}">${isGrossProfit ? '+' : isLoss ? '-' : ''}$${Math.abs(gross).toFixed(2)}</span>
+                <span class="val ${isGrossProfit ? 'text-bullish' : isLoss ? 'text-bearish' : ''}">${this.formatMoney(gross, { signed: true })}</span>
               </div>
               <div class="receipt-line sub-fee">
                 <span>• Entry Brokerage Fee (${trade.orderType === 'LIMIT' ? '0.02% Maker' : '0.05% Taker'})</span>
-                <span class="val">-$${entryFee.toFixed(2)}</span>
+                <span class="val">${this.formatMoney(-Math.abs(entryFee), { signed: true })}</span>
               </div>
               <div class="receipt-line sub-fee">
                 <span>• Exit Brokerage Fee (${isManual ? '0.05% Taker Manual' : trade.result === 'WIN' ? '0.02% Maker TP' : '0.05% Taker SL'})</span>
-                <span class="val">-$${exitFee.toFixed(2)}</span>
+                <span class="val">${this.formatMoney(-Math.abs(exitFee), { signed: true })}</span>
               </div>
               <div class="receipt-line sub-fee">
                 <span>• Total Exchange Brokerage</span>
-                <span class="val">-$${brokerage.toFixed(2)}</span>
+                <span class="val">${this.formatMoney(-Math.abs(brokerage), { signed: true })}</span>
               </div>
               <div class="receipt-line sub-fee">
                 <span>• Holding Duration</span>
@@ -5208,12 +5353,12 @@ export class TerminalUI {
               ${(trade.savedRiskR > 0 || isCircuitBreaker) ? `
               <div class="receipt-line saved-risk-line">
                 <span>🛡️ Capital Preserved (vs Full -1.0R Stop Loss)</span>
-                <span class="val text-cyan">+${(trade.savedRiskR || 0.60).toFixed(2)}R Saved (~$${(trade.savedRiskUSD || (trade.riskUSD ? Math.max(0, trade.riskUSD - Math.abs(netPnl)).toFixed(2) : '12.00'))})</span>
+                <span class="val text-cyan">+${(trade.savedRiskR || 0.60).toFixed(2)}R Saved (~${this.formatMoney(trade.savedRiskUSD || (trade.riskUSD ? Math.max(0, trade.riskUSD - Math.abs(netPnl)) : 12))})</span>
               </div>` : ''}
               <div class="receipt-divider"></div>
               <div class="receipt-line total-line">
                 <span>Total Deductions Settled</span>
-                <span class="val text-bearish">-$${totalCharges.toFixed(2)}</span>
+                <span class="val text-bearish">${this.formatMoney(-Math.abs(totalCharges), { signed: true })}</span>
               </div>
               <div class="receipt-line total-line">
                 <span>Net Credited to Trading Account</span>
@@ -5334,7 +5479,7 @@ export class TerminalUI {
             levelClass = 'pnl-win-1';
           }
 
-          tooltip = `${formattedDate}: ${dayData.count} trade${dayData.count === 1 ? '' : 's'} (${net >= 0 ? '+' : ''}$${net.toFixed(2)})`;
+          tooltip = `${formattedDate}: ${dayData.count} trade${dayData.count === 1 ? '' : 's'} (${this.formatMoney(net, { signed: true })})`;
         }
 
         const isCurrentSelected = this.passbookCurrentMonth === `DATE:${dateKey}`;
@@ -5444,7 +5589,7 @@ export class TerminalUI {
         if (insDateDetails) {
           if (dayData && dayData.count > 0) {
             const isPos = dayData.netPnl >= 0;
-            const pnlStr = `${isPos ? '+' : ''}$${dayData.netPnl.toFixed(2)}`;
+            const pnlStr = this.formatMoney(dayData.netPnl, { signed: true });
             insDateDetails.innerHTML = `<b class="${isPos ? 'text-bullish' : 'text-bearish'}">${pnlStr}</b> • ${dayData.count} Trade${dayData.count === 1 ? '' : 's'} • Delta Settled OK`;
           } else if (new Date(dKey).getTime() > todayTime) {
             insDateDetails.textContent = 'Scheduled Future Session';
@@ -5481,7 +5626,7 @@ export class TerminalUI {
 
     if (ybTotal) {
       const isPos = totalYearPnl >= 0;
-      ybTotal.textContent = `${isPos ? '+' : ''}$${totalYearPnl.toFixed(2)}`;
+      ybTotal.textContent = this.formatMoney(totalYearPnl, { signed: true });
       ybTotal.className = isPos ? 'text-bullish' : 'text-bearish';
     }
     if (ybWinRate) {
@@ -5489,10 +5634,10 @@ export class TerminalUI {
       ybWinRate.textContent = `${rate}% (${winDays}/${activeDays}d)`;
     }
     if (ybBest) {
-      ybBest.textContent = `+$${bestDayPnl.toFixed(2)}`;
+      ybBest.textContent = this.formatMoney(bestDayPnl, { signed: true });
     }
     if (ybDD) {
-      ybDD.textContent = `-$${Math.abs(maxDDPnl).toFixed(2)}`;
+      ybDD.textContent = this.formatMoney(-Math.abs(maxDDPnl), { signed: true });
     }
 
     // Update Institutional Alpha & Risk Radar Widget
@@ -5563,11 +5708,11 @@ export class TerminalUI {
       radarPfTag.style.color = nPf >= 2.0 ? '#10b981' : (nPf >= 1.3 ? '#06b6d4' : '#f59e0b');
     }
     if (radarExpectancyEl) {
-      radarExpectancyEl.innerHTML = `+$${avgWin} <span class="pod-sub">/ -$${avgLoss}</span>`;
+      radarExpectancyEl.innerHTML = `${this.formatMoney(avgWin, { signed: true })} <span class="pod-sub">/ ${this.formatMoney(-Math.abs(Number(avgLoss)), { signed: true })}</span>`;
     }
     if (radarNetGainEl) {
       const isPos = totalYearPnl >= 0;
-      radarNetGainEl.textContent = `${isPos ? '+' : ''}$${totalYearPnl.toFixed(2)}`;
+      radarNetGainEl.textContent = this.formatMoney(totalYearPnl, { signed: true });
       radarNetGainEl.className = isPos ? 'sp-val text-bullish' : 'sp-val text-bearish';
     }
     if (radarGradeEl) {
@@ -5614,7 +5759,7 @@ export class TerminalUI {
     }
   }
 
-  renderPositionsPage(positions = []) {
+  renderPositionsPage(positions = [], forceRebuild = false) {
     const list = positions || this._lastPositions || [];
     const wrapper = document.getElementById('desk_positions_table_wrapper');
     const unpnlEl = document.getElementById('desk_stat_unpnl');
@@ -5642,11 +5787,11 @@ export class TerminalUI {
 
     if (unpnlEl) {
       const isPos = totalUnPnl >= 0;
-      unpnlEl.textContent = `${isPos ? '+' : ''}$${totalUnPnl.toFixed(2)}`;
+      unpnlEl.textContent = this.formatMoney(totalUnPnl, { signed: true });
       unpnlEl.className = `val ${isPos ? 'text-bullish' : 'text-bearish'}`;
     }
-    if (marginEl) marginEl.textContent = `$${totalMargin.toFixed(2)}`;
-    if (notionalEl) notionalEl.textContent = `$${totalNotional.toFixed(2)}`;
+    if (marginEl) marginEl.textContent = this.formatMoney(totalMargin);
+    if (notionalEl) notionalEl.textContent = this.formatMoney(totalNotional);
 
     if (closeAllBtn) {
       if (list.length > 0) {
@@ -5686,7 +5831,7 @@ export class TerminalUI {
     const existingRows = existingTbody ? Array.from(existingTbody.querySelectorAll('tr[data-pos-id]')) : [];
     const existingIds = existingRows.map(r => r.getAttribute('data-pos-id')).filter(Boolean);
     const newIds = list.map(p => String(p.id));
-    const isSameStructure = existingIds.length > 0 && existingIds.length === newIds.length && existingIds.every((id, idx) => id === newIds[idx]);
+    const isSameStructure = !forceRebuild && existingIds.length > 0 && existingIds.length === newIds.length && existingIds.every((id, idx) => id === newIds[idx]);
 
     if (isSameStructure) {
       list.forEach(pos => {
@@ -5729,7 +5874,7 @@ export class TerminalUI {
         if (pnlCell) {
           pnlCell.className = `pos-pnl-cell ${isPos ? 'pnl-green' : 'pnl-red'}`;
           const pnlUsd = pnlCell.querySelector('.pnl-usd');
-          if (pnlUsd) pnlUsd.textContent = `${isPos ? '+' : ''}$${unPnl.toFixed(2)}`;
+          if (pnlUsd) pnlUsd.textContent = this.formatMoney(unPnl, { signed: true });
           const pnlRoe = pnlCell.querySelector('.pnl-roe');
           if (pnlRoe) pnlRoe.textContent = `${isPos ? '+' : ''}${roe}% ROE`;
         }
@@ -5802,7 +5947,7 @@ export class TerminalUI {
           </td>
           <td>
             <div class="pos-size-main">${pos.positionSize || 1} ${pos.asset}</div>
-            <div class="pos-notional-sub"><span class="lbl-dim">NOTIONAL:</span> <span class="val-bright">$${notionalVal}</span></div>
+            <div class="pos-notional-sub"><span class="lbl-dim">NOTIONAL:</span> <span class="val-bright">${this.formatMoney(notionalVal)}</span></div>
           </td>
           <td><span class="pos-cell-mono">${this.formatPrice(entryP)}</span></td>
           <td>
@@ -5815,13 +5960,13 @@ export class TerminalUI {
           <td><span class="pos-safety-chip ${safetyClass}"><i class="ph-bold ph-shield-check"></i> ${safetyBuffer}</span></td>
           <td>
             <div class="pos-margin-cell">
-              <span class="pos-cell-mono">$${margin.toFixed(2)}</span>
+              <span class="pos-cell-mono">${this.formatMoney(margin)}</span>
               <span class="pos-iso-tag">ISO</span>
             </div>
           </td>
           <td>
             <div class="pos-pnl-cell ${isPos ? 'pnl-green' : 'pnl-red'}">
-              <span class="pnl-usd">${isPos ? '+' : ''}$${unPnl.toFixed(2)}</span>
+              <span class="pnl-usd">${this.formatMoney(unPnl, { signed: true })}</span>
               <span class="pnl-roe">${isPos ? '+' : ''}${roe}% ROE</span>
             </div>
           </td>

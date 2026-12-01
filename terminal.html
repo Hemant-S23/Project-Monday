@@ -755,7 +755,13 @@
     </div>
 
     <div class="drawer-balance-card">
-      <div class="d-bal-lbl">Total Paper Equity</div>
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+        <div class="d-bal-lbl">Total Paper Equity</div>
+        <button class="currency-switch-pill compact" id="drawer_currency_toggle" type="button" role="switch" aria-checked="false" title="Switch Money Display: USD ($) ⇄ INR (₹) @ 1 USD = ₹85">
+          <span class="curr-opt active" data-curr="USD">$ USD</span>
+          <span class="curr-opt" data-curr="INR">₹ INR</span>
+        </button>
+      </div>
       <div class="d-bal-val" id="drawer_total_equity">$2,000.00</div>
       <div class="d-bal-sub">
         <span>Available: <strong id="drawer_avail_cash">$2,000.00</strong></span>
@@ -877,7 +883,13 @@
 
         <div class="saas-sidebar-footer">
           <div class="saas-footer-equity-card">
-            <div class="saas-footer-equity-lbl">Portfolio Equity</div>
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 2px;">
+              <div class="saas-footer-equity-lbl">Portfolio Equity</div>
+              <button class="currency-switch-pill mini" id="sidebar_currency_toggle" type="button" role="switch" aria-checked="false" title="Toggle USD ($) ⇄ INR (₹) @ 1 USD = ₹85">
+                <span class="curr-opt active" data-curr="USD">$</span>
+                <span class="curr-opt" data-curr="INR">₹</span>
+              </button>
+            </div>
             <div class="saas-footer-equity-val" id="saas_sidebar_equity">$2,000.00</div>
           </div>
           <div class="saas-footer-user-row" id="saas_sidebar_account_btn">
@@ -1033,6 +1045,10 @@
             <span class="account-label" id="header_balance_label">Paper Balance:</span>
             <span class="account-balance" id="header_balance">$2,000.00</span>
           </div>
+          <button class="currency-switch-pill" id="btn_currency_toggle" type="button" role="switch" aria-checked="false" title="Switch Money Display: USD ($) ⇄ INR (₹) @ 1 USD = ₹85">
+            <span class="curr-opt active" data-curr="USD">$<span class="curr-ext"> USD</span></span>
+            <span class="curr-opt" data-curr="INR">₹<span class="curr-ext"> INR</span></span>
+          </button>
           <div class="account-stat-group">
             <span class="stat-num" id="header_total_r">+0.00R</span>
             <span class="stat-pnl-usd" id="header_pnl_usd">(+$0.00)</span>
@@ -1443,9 +1459,9 @@
               </div>
               <div class="size-inputs-grid">
                 <div class="size-input-box">
-                  <span class="size-affix">$</span>
-                  <input type="number" id="order_margin_usdt" value="20" min="1" step="1" placeholder="Margin (USD)" />
-                  <span class="size-unit">USD</span>
+                  <span class="size-affix" id="order_margin_affix">$</span>
+                  <input type="number" id="order_margin_usdt" value="20" min="1" step="1" placeholder="Margin" />
+                  <span class="size-unit" id="order_margin_unit">USD</span>
                 </div>
                 <div class="size-input-box">
                   <span class="size-affix"><i class="ph ph-coins"></i></span>
@@ -2360,11 +2376,11 @@
             </div>
             <div class="settings-field-row settings-row-stacked-mobile">
               <div class="settings-field-label-group">
-                <span class="settings-field-name">Reset Paper Balance ($2,000 Baseline)</span>
-                <span class="settings-field-desc">Purge all simulated glitch trades and restore initial account equity to $2,000.</span>
+                <span class="settings-field-name" id="settings_reset_title">Reset Paper Balance ($2,000 Baseline)</span>
+                <span class="settings-field-desc" id="settings_reset_desc">Purge all simulated glitch trades and restore initial account equity to $2,000.</span>
               </div>
               <button class="btn-purge-ledger settings-action-btn" id="settings_reset_balance_btn" type="button">
-                <i class="ph-bold ph-arrow-counter-clockwise"></i> Reset to $2,000
+                <i class="ph-bold ph-arrow-counter-clockwise"></i> <span id="settings_reset_btn_label">Reset to $2,000</span>
               </button>
             </div>
           </div>

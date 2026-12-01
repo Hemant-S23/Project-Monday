@@ -181,6 +181,7 @@ class App {
         this.ui.showToast('✅ Cloud Synchronized', 'All positions, ledger trades and balance match Supabase Cloud.', 'success');
       },
       onGetFinancialLedger: (month) => this.paperTrader.getFinancialLedger(month),
+      onCurrencyChange: () => this.pushSettingsToCloud().catch(() => {}),
       onThemeChange: (theme) => this.chartManager.setTheme(theme),
       onSignIn: async (email, password) => {
         const res = await this.authManager.signInWithEmail(email, password);
@@ -379,6 +380,7 @@ class App {
           'monday_risk_accepted',
           'monday_trader_name',
           'monday_theme',
+          'monday_display_currency',
           'monday_supabase_config'
         ]);
         const keysToRemove = [];
@@ -532,7 +534,7 @@ class App {
                   : isLiq
                     ? `Liquidated • ${trade.asset} ${trade.direction}`
                     : `Stop Loss Hit • ${trade.asset} ${trade.direction}`,
-                message: `${pnlSign}$${pnlVal} settled at ${exitTimeStr} (${formattedPrice}). Recorded in Passbook.`,
+                message: `${this.ui.formatMoney(pnlVal, { signed: true })} settled at ${exitTimeStr} (${formattedPrice}). Recorded in Passbook.`,
                 tradeId: trade.id,
                 timestamp: trade.closedAt
               });
@@ -793,11 +795,11 @@ class App {
             const isWin = settledTrade.result === 'WIN';
             const isLiq = settledTrade.result === 'LIQUIDATED';
             const pnl = Number(settledTrade.pnlUSD || 0);
-            const pnlSign = pnl >= 0 ? '+' : '';
+            const pnlFormatted = this.ui.formatMoney(pnl, { signed: true });
             const exitP = Number(settledTrade.exitPrice || settledTrade.target || settledTrade.entry);
             const formattedPrice = this.ui.formatPrice(exitP, '$');
             const title = isWin ? '🎯 TARGET HIT!' : isLiq ? '⚠️ LIQUIDATION EXIT!' : '🛑 STOP LOSS HIT!';
-            const msg = `${settledTrade.asset} closed at ${formattedPrice} (${settledTrade.result}). PnL: ${pnlSign}$${pnl}`;
+            const msg = `${settledTrade.asset} closed at ${formattedPrice} (${settledTrade.result}). PnL: ${pnlFormatted}`;
             this.ui.showToast(title, msg, isWin ? 'success' : 'danger');
             if (this.voiceAssistant) this.voiceAssistant.speak(`${settledTrade.asset} trade hit ${isWin ? 'Target' : isLiq ? 'Liquidation' : 'Stop loss'}.`);
 
@@ -809,7 +811,7 @@ class App {
                 : isLiq
                   ? `Liquidated • ${settledTrade.asset} ${settledTrade.direction}`
                   : `Stop Loss Hit • ${settledTrade.asset} ${settledTrade.direction}`,
-              message: `${pnlSign}$${pnl}${rStr} closed at ${formattedPrice}`,
+              message: `${pnlFormatted}${rStr} closed at ${formattedPrice}`,
               tradeId: settledTrade.id,
               timestamp: settledTrade.closedAt || Date.now()
             });
@@ -960,6 +962,12 @@ class App {
                 }
                 if (cloudSet.traderName && !localStorage.getItem('monday_trader_name')) {
                   localStorage.setItem('monday_trader_name', cloudSet.traderName);
+                }
+                // 9. Display Currency (USD / INR) preference
+                if (cloudSet.displayCurrency === 'INR' || cloudSet.displayCurrency === 'USD') {
+                  if (this.ui && this.ui.displayCurrency !== cloudSet.displayCurrency && typeof this.ui.setDisplayCurrency === 'function') {
+                    this.ui.setDisplayCurrency(cloudSet.displayCurrency, false);
+                  }
                 }
               }
             } catch (e) { }
@@ -1393,8 +1401,8 @@ class App {
           const formattedPrice = this.ui.formatPrice(price, '$');
           const settledPnl = Number(pos.pnlUSD ?? pos.unrealizedPnlUSD ?? 0);
           const settledR = pos.rMultiple ?? pos.unrealizedR;
-          const pnlSign = settledPnl >= 0 ? '+' : '';
-          const msg = `${pos.asset} paper trade closed at ${formattedPrice} (${result}). PnL: ${pnlSign}$${settledPnl}`;
+          const pnlFormatted = this.ui.formatMoney(settledPnl, { signed: true });
+          const msg = `${pos.asset} paper trade closed at ${formattedPrice} (${result}). PnL: ${pnlFormatted}`;
           if (Date.now() > (this._bootQuietUntil || 0)) {
             this.ui.showToast(title, msg, isWin ? 'success' : 'danger');
             this.voiceAssistant.speak(`${pos.asset} trade hit ${isWin ? 'Target' : isLiq ? 'Liquidation' : 'Stop loss'}. Position closed.`);
@@ -1409,7 +1417,7 @@ class App {
               : isLiq
                 ? `Liquidated • ${pos.asset} ${pos.direction}`
                 : `Stop Loss Hit • ${pos.asset} ${pos.direction}`,
-            message: `${pnlSign}$${settledPnl}${rStr} closed at ${formattedPrice}`,
+            message: `${pnlFormatted}${rStr} closed at ${formattedPrice}`,
             tradeId: pos.id,
             timestamp: pos.closedAt || Date.now()
           });
@@ -1827,18 +1835,18 @@ class App {
             this.markSetupExhausted(pos.asset, pos.direction, pos.entry, pos.target, 30 * 60 * 1000);
 
             const savedR = Math.max(0, 1.0 - Math.abs(closed.rMultiple || 0)).toFixed(2);
-            const savedUSD = Math.max(0, (pos.riskUSD || 0) - Math.abs(closed.pnlUSD || 0)).toFixed(2);
+            const savedUSD = Math.max(0, (pos.riskUSD || 0) - Math.abs(closed.pnlUSD || 0));
+            const savedFormatted = this.ui.formatMoney(savedUSD);
 
-            const toastMessage = `${triggerDetail} Capital saved: ~${savedR}R ($${savedUSD}) vs full Stop Loss!`;
+            const toastMessage = `${triggerDetail} Capital saved: ~${savedR}R (${savedFormatted}) vs full Stop Loss!`;
             this.ui.showToast(triggerTitle, toastMessage, 'warning');
             this.voiceAssistant.speak(`Circuit breaker activated for ${pos.asset}. Position closed early.`);
 
             const formattedPrice = this.ui.formatPrice(livePrice, '$');
-            const pnlSign = closed.pnlUSD >= 0 ? '+' : '';
             this.ui.addNotification({
               type: 'stop',
               title: `${triggerTitle} • ${pos.asset} ${pos.direction}`,
-              message: `${pnlSign}$${closed.pnlUSD} (${closed.rMultiple}R) at ${formattedPrice}. Preserved +$${savedUSD} (${savedR}R).`,
+              message: `${this.ui.formatMoney(closed.pnlUSD, { signed: true })} (${closed.rMultiple}R) at ${formattedPrice}. Preserved +${savedFormatted} (${savedR}R).`,
               tradeId: closed.id,
               timestamp: exitTime
             });
@@ -2052,6 +2060,7 @@ class App {
         watchlist: this.ui?.userWatchlist || this._userWatchlist || ['BTC', 'ETH', 'SOL', 'OP', 'DOGE', 'SUI', 'ALGO', 'ARB', 'INJ', 'UNI'],
         multiLayout: this.chartManager?.activeLayoutId || '1',
         preferredMarket: 'Crypto',
+        displayCurrency: this.ui?.displayCurrency || 'USD',
         voiceMuted: this.voiceAssistant?.voiceMuted || false,
         signalsArchivedClearedAt: Number(this.signalEngine?.archivedClearedAt || 0),
         riskAccepted: localStorage.getItem('monday_risk_accepted') === 'true',
@@ -2566,7 +2575,7 @@ class App {
       this.ui.addNotification({
         type: 'order',
         title: `Order Executed • ${newPos.asset} ${newPos.direction} [${newPos.leverage}x]`,
-        message: `Entered at ${formattedEntry} • Margin: $${newPos.marginUSD}`,
+        message: `Entered at ${formattedEntry} • Margin: ${this.ui.formatMoney(newPos.marginUSD)}`,
         tradeId: newPos.id
       });
     }
@@ -2589,15 +2598,15 @@ class App {
         this._pendingClosedTrades?.set(closed.id, closed);
         this._notifiedClosedTradeIds?.add(closed.id);
       }
-      const pnlPrefix = closed.pnlUSD >= 0 ? '+' : '';
-      this.ui.showToast('Trade Closed', `${closed.asset} manually closed. PnL: ${pnlPrefix}$${closed.pnlUSD} (${closed.rMultiple >= 0 ? '+' : ''}${closed.rMultiple}R).`, 'info');
+      const pnlFormatted = this.ui.formatMoney(closed.pnlUSD, { signed: true });
+      this.ui.showToast('Trade Closed', `${closed.asset} manually closed. PnL: ${pnlFormatted} (${closed.rMultiple >= 0 ? '+' : ''}${closed.rMultiple}R).`, 'info');
       this.voiceAssistant.speak(`Trade closed. Realized profit ${closed.pnlUSD} dollars.`);
 
       const isWin = closed.pnlUSD >= 0;
       this.ui.addNotification({
         type: isWin ? 'target' : 'stop',
         title: `Position Closed • ${closed.asset} ${closed.direction}`,
-        message: `${pnlPrefix}$${closed.pnlUSD} (${closed.rMultiple >= 0 ? '+' : ''}${closed.rMultiple}R) at ${this.ui.formatPrice(closed.exitPrice)}`,
+        message: `${pnlFormatted} (${closed.rMultiple >= 0 ? '+' : ''}${closed.rMultiple}R) at ${this.ui.formatPrice(closed.exitPrice)}`,
         tradeId: closed.id,
         timestamp: closed.closedAt || Date.now()
       });
@@ -2637,8 +2646,7 @@ class App {
       }
       const totalPnL = closedList.reduce((sum, t) => sum + (Number(t.pnlUSD) || 0), 0);
       const isPositive = totalPnL >= 0;
-      const pnlPrefix = isPositive ? '+' : '';
-      const pnlFormatted = `${pnlPrefix}$${totalPnL.toFixed(2)}`;
+      const pnlFormatted = this.ui.formatMoney(totalPnL, { signed: true });
 
       this.ui.showToast(
         'All Trades Closed',
@@ -2944,7 +2952,7 @@ class App {
     if (typeof this.ui.renderYearbookHeatmap === 'function') {
       this.ui.renderYearbookHeatmap([]);
     }
-    this.ui.showToast('Account Reset', 'Clean account balance restored to $2,000.00 with 0 trades.', 'success');
+    this.ui.showToast('Account Reset', `Clean account balance restored to ${this.ui.formatMoney(2000)} with 0 trades.`, 'success');
 
     // 🔒 CLOUD PURGE: Delete user paper trades from Supabase Cloud
     try {

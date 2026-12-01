@@ -395,6 +395,7 @@ export class SignalEngine {
 
     this.signals.forEach(signal => {
       if (signal.asset !== asset) return;
+      if (signal.status !== 'PENDING' && signal.status !== 'ACTIVE') return;
 
       // 1. Check expiration for pending signals
       if (signal.status === 'PENDING' && now >= signal.expiresAt) {

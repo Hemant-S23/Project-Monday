@@ -123,7 +123,7 @@ export class CryptoAdapter extends MarketAdapter {
       'STRK': 0.46,
       'ZEC': 42.50
     };
-    return defaults[asset] || 1.25;
+    return defaults[asset] || 0;
   }
 
   async init() {
@@ -159,18 +159,22 @@ export class CryptoAdapter extends MarketAdapter {
         .map(item => {
           const base = item.base_currency;
           const existing = this.allMarkets.find(m => m.baseAsset === base);
-          const defaultP = this.cache[base]?.price || (existing && existing.price > 0 ? existing.price : this.getDefaultAssetPrice(base));
-          const defaultChg = this.cache[base]?.changePercent || (existing ? existing.changePercent : 0.74);
+          const cached = this.cache[base];
+          const hasLive = !!(cached?.isLivePrice && cached?.price > 0) || !!(existing?.isLivePrice && existing?.price > 0);
+          const liveP = hasLive ? (cached?.isLivePrice ? cached.price : existing.price) : 0;
+          const liveChg = hasLive
+            ? (cached?.changePercent !== undefined ? cached.changePercent : (existing?.changePercent || 0))
+            : 0;
           return {
             baseAsset: base,
             symbol: `${base}/USD`,
             rawSymbol: item.id,
-            price: defaultP,
-            isLivePrice: !!(this.cache[base]?.isLivePrice || existing?.isLivePrice),
-            changePercent: defaultChg,
-            high24h: defaultP * 1.025,
-            low24h: defaultP * 0.975,
-            volume: existing?.volume || 100000000
+            price: liveP,
+            isLivePrice: hasLive,
+            changePercent: liveChg,
+            high24h: cached?.high24h || (liveP > 0 ? liveP * 1.025 : 0),
+            low24h: cached?.low24h || (liveP > 0 ? liveP * 0.975 : 0),
+            volume: cached?.volume || existing?.volume || 100000000
           };
         })
         .sort((a, b) => {
@@ -183,7 +187,19 @@ export class CryptoAdapter extends MarketAdapter {
           return a.baseAsset.localeCompare(b.baseAsset);
         });
 
-      console.log(`[CryptoAdapter] Loaded ${this.allMarkets.length} Coinbase pure USD markets with active pricing.`);
+      // Stream live Coinbase WebSocket tickers for every discovered USD pair (fixes uninitialized coins like 2Z, RAY, etc.)
+      const newSymbols = [];
+      for (const m of this.allMarkets) {
+        if (m.rawSymbol && !this.activeSubscriptions.has(m.rawSymbol)) {
+          this.activeSubscriptions.add(m.rawSymbol);
+          newSymbols.push(m.rawSymbol);
+        }
+      }
+      if (newSymbols.length > 0 && this.isWsConnected) {
+        this.sendWsSubscription(newSymbols);
+      }
+
+      console.log(`[CryptoAdapter] Loaded ${this.allMarkets.length} Coinbase pure USD markets with live WebSocket streaming.`);
     } catch (err) {
       console.warn('[CryptoAdapter] Failed to fetch Coinbase products, using top default USD cryptos:', err.message);
       this.allMarkets = [
@@ -211,11 +227,15 @@ export class CryptoAdapter extends MarketAdapter {
 
     return list.map(m => {
       const cached = this.cache[m.baseAsset];
-      const livePrice = (cached && cached.price > 0) ? cached.price : (m.price > 0 ? m.price : this.getDefaultAssetPrice(m.baseAsset));
-      const liveChange = (cached && cached.changePercent !== undefined) ? cached.changePercent : (m.changePercent !== undefined ? m.changePercent : 0.74);
+      const hasLive = !!(cached?.isLivePrice && cached?.price > 0) || !!(m.isLivePrice && m.price > 0);
+      const livePrice = hasLive ? (cached?.isLivePrice ? cached.price : m.price) : 0;
+      const liveChange = hasLive
+        ? ((cached && cached.changePercent !== undefined) ? cached.changePercent : (m.changePercent || 0))
+        : 0;
       return {
         ...m,
         price: livePrice,
+        isLivePrice: hasLive,
         changePercent: liveChange
       };
     });
@@ -228,16 +248,17 @@ export class CryptoAdapter extends MarketAdapter {
 
     if (!this.cache[asset]) {
       const marketMeta = this.allMarkets.find(m => m.baseAsset === asset);
+      const hasMetaLive = !!(marketMeta && marketMeta.isLivePrice && marketMeta.price > 0);
       this.cache[asset] = {
-        price: marketMeta && marketMeta.price > 0 ? marketMeta.price : this.getDefaultAssetPrice(asset),
-        isLivePrice: !!(marketMeta && marketMeta.isLivePrice && marketMeta.price > 0),
-        high24h: marketMeta ? marketMeta.high24h : 105,
-        low24h: marketMeta ? marketMeta.low24h : 95,
-        changePercent: marketMeta ? marketMeta.changePercent : 0,
+        price: hasMetaLive ? marketMeta.price : 0,
+        isLivePrice: hasMetaLive,
+        high24h: marketMeta?.high24h || 0,
+        low24h: marketMeta?.low24h || 0,
+        changePercent: hasMetaLive ? (marketMeta.changePercent || 0) : 0,
         volume: marketMeta ? marketMeta.volume : 100000,
         '1H': [],
         '5M': [],
-        lastUpdate: Date.now()
+        lastUpdate: hasMetaLive ? Date.now() : 0
       };
     }
 
@@ -251,8 +272,16 @@ export class CryptoAdapter extends MarketAdapter {
     }
     await Promise.all(fetches);
 
-    if (this.cache[asset]['5M'] && this.cache[asset]['5M'].length > 0) {
-      this.cache[asset].price = this.cache[asset]['5M'][this.cache[asset]['5M'].length - 1].close;
+    if (
+      this.cache[asset]['5M'] &&
+      this.cache[asset]['5M'].length > 0 &&
+      !this.cache[asset].syntheticFlags?.['5M']
+    ) {
+      const closeP = this.cache[asset]['5M'][this.cache[asset]['5M'].length - 1].close;
+      if (closeP > 0) {
+        this.cache[asset].price = closeP;
+        this.cache[asset].isLivePrice = true;
+      }
     }
 
     // Dynamically subscribe on live WebSocket if connected
@@ -349,9 +378,11 @@ export class CryptoAdapter extends MarketAdapter {
   }
 
   generateSyntheticCandles(asset, timeframe) {
-    const cachedP = this.cache[asset]?.price;
+    const cachedP = (this.cache[asset]?.isLivePrice && this.cache[asset]?.price > 0) ? this.cache[asset].price : 0;
     const marketMeta = this.allMarkets?.find(m => m.baseAsset === asset);
-    const currentPrice = (cachedP && cachedP > 0) ? cachedP : (marketMeta?.price > 0 ? marketMeta.price : this.getDefaultAssetPrice(asset));
+    const metaP = (marketMeta?.isLivePrice && marketMeta?.price > 0) ? marketMeta.price : 0;
+    const currentPrice = cachedP || metaP || this.getDefaultAssetPrice(asset);
+    if (!currentPrice || currentPrice <= 0) return [];
     const count = 60;
     const intervalSec = timeframe === '1H' ? 3600 : 300;
     const now = Math.floor(Date.now() / 1000);
@@ -439,7 +470,7 @@ export class CryptoAdapter extends MarketAdapter {
             }
 
             // Emit live tick to subscribers immediately!
-            if (this.subscribers.has(asset)) {
+            if (this.subscribers.has(asset) || this.subscribers.has('*')) {
               this.emit(asset, {
                 asset,
                 price,
@@ -472,13 +503,17 @@ export class CryptoAdapter extends MarketAdapter {
   }
 
   sendWsSubscription(productIds) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !Array.isArray(productIds) || productIds.length === 0) return;
     try {
-      this.ws.send(JSON.stringify({
-        type: 'subscribe',
-        product_ids: productIds,
-        channels: ['ticker']
-      }));
+      const chunkSize = 80;
+      for (let i = 0; i < productIds.length; i += chunkSize) {
+        const chunk = productIds.slice(i, i + chunkSize);
+        this.ws.send(JSON.stringify({
+          type: 'subscribe',
+          product_ids: chunk,
+          channels: ['ticker']
+        }));
+      }
     } catch (e) {
       console.warn('[CryptoAdapter] Failed to send subscription:', e);
     }

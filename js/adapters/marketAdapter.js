@@ -32,6 +32,15 @@ export class MarketAdapter {
         }
       });
     }
+    if (asset !== '*' && this.subscribers.has('*')) {
+      this.subscribers.get('*').forEach(cb => {
+        try {
+          cb(data);
+        } catch (err) {
+          console.error(`Error notifying wildcard subscriber for ${asset}:`, err);
+        }
+      });
+    }
   }
 
   async getHistoricalCandles(asset, timeframe, limit = 50) {

@@ -87,7 +87,7 @@ class App {
           const snap = adapter.getSnapshot(sym);
           const cached = adapter.cache?.[sym];
           const isStale = !cached || !cached.lastUpdate || (Date.now() - cached.lastUpdate > 20000);
-          if (!snap || !snap.price || snap.price <= 0 || isStale) {
+          if (!snap || !snap.isLivePrice || !snap.price || snap.price <= 0 || isStale) {
             toFetch.push(sym);
           }
           wsSyms.push(`${sym}-USD`);
@@ -99,13 +99,21 @@ class App {
           await Promise.allSettled(
             toFetch.map(async (sym) => {
               if (!adapter.cache[sym]) {
-                adapter.cache[sym] = { price: 0, changePercent: 0, '1H': [], '5M': [], lastUpdate: 0 };
+                adapter.cache[sym] = { price: 0, isLivePrice: false, changePercent: 0, '1H': [], '5M': [], lastUpdate: 0 };
               }
               await adapter.refreshStats(sym);
             })
           );
-          if (this.ui && typeof this.ui.updateWatchlistLivePrices === 'function') {
-            this.ui.updateWatchlistLivePrices();
+          if (this.ui) {
+            if (typeof this.ui.updateWatchlistLivePrices === 'function') {
+              this.ui.updateWatchlistLivePrices();
+            }
+            if (typeof this.ui.updateSignalLivePrices === 'function') {
+              this.ui.updateSignalLivePrices();
+            }
+            if (typeof this.ui.updateSearchResultLivePrices === 'function') {
+              this.ui.updateSearchResultLivePrices();
+            }
           }
         }
       },
@@ -474,11 +482,8 @@ class App {
         // Initialize Crypto Market Feeds
         await this.cryptoAdapter.init();
 
-        // Subscribe to ALL assets in the market universe simultaneously (Zero-Delay Full Coverage)
-        const cryptoAssets = this.cryptoAdapter.allMarkets.map(m => m.baseAsset);
-        cryptoAssets.forEach(asset => {
-          this.cryptoAdapter.subscribe(asset, this._boundOnMarketDataTick);
-        });
+        // Subscribe via wildcard '*' so all coins (including 250+ Coinbase pairs discovered dynamically) stream live
+        this.cryptoAdapter.subscribe('*', this._boundOnMarketDataTick);
 
         // Restore and subscribe to any active open positions in parallel
         if (this.paperTrader.openPositions.length > 0) {
@@ -1254,6 +1259,11 @@ class App {
       this.signalEngine.onPriceTick(data.asset, data.price);
     }
 
+    if (data.asset && data.price > 0) {
+      if (!this._pendingSignalPrices) this._pendingSignalPrices = {};
+      this._pendingSignalPrices[data.asset] = data.price;
+    }
+
     if (data.asset === this.currentAsset) {
       this.ui.updateTicker(data);
       if (this.ui.orderState && data.price) {
@@ -1263,61 +1273,66 @@ class App {
     }
 
     // Check open positions for target or stop hit dynamically across all traded assets
-    const currentPrices = {};
-    this.paperTrader.openPositions.forEach(pos => {
-      const price = this.cryptoAdapter.getCurrentPrice(pos.asset);
-      if (price) currentPrices[pos.asset] = price;
-    });
+    const isRelevantPositionTick = data.asset === this.currentAsset ||
+      this.paperTrader.openPositions.some(pos => pos.asset === data.asset);
 
-    const activeAdapter = this.getActiveAdapter();
-    currentPrices[this.currentAsset] = activeAdapter.getCurrentPrice(this.currentAsset);
-
-    const closedTrades = this.paperTrader.updateLivePositions(currentPrices);
-    if (closedTrades.length > 0) {
-      closedTrades.forEach(({ pos, result, price }) => {
-        const isWin = result === 'WIN';
-        if (!isWin) {
-          // REFINED COOLDOWN: 3-minute structural pause on LOSS (falling-knife / revenge trading guard)
-          this.setAssetCooldown(pos.asset, pos.direction, 3 * 60 * 1000);
-        } else {
-          // On WIN: 0 Cooldown — allow immediate trend continuation if fresh setup forms
-          if (this.assetCooldowns) {
-            this.assetCooldowns.delete(`${pos.asset}_${(pos.direction || 'LONG').toUpperCase()}`);
-          }
-        }
-        // Permanently exhaust the completed setup levels for 30 minutes
-        this.markSetupExhausted(pos.asset, pos.direction, pos.entry, pos.target, 30 * 60 * 1000);
-
-        const isLiq = result === 'LIQUIDATED';
-        const title = isWin ? '🎯 TARGET HIT!' : isLiq ? '⚠️ LIQUIDATION EXIT!' : '🛑 STOP LOSS HIT!';
-        const formattedPrice = this.ui.formatPrice(price, '$');
-        const pnlSign = pos.unrealizedPnlUSD >= 0 ? '+' : '';
-        const msg = `${pos.asset} paper trade closed at ${formattedPrice} (${result}). PnL: ${pnlSign}$${pos.unrealizedPnlUSD}`;
-        if (Date.now() > (this._bootQuietUntil || 0)) {
-          this.ui.showToast(title, msg, isWin ? 'success' : 'danger');
-          this.voiceAssistant.speak(`${pos.asset} trade hit ${isWin ? 'Target' : isLiq ? 'Liquidation' : 'Stop loss'}. Position closed.`);
-        }
-
-        // Dispatch persistent notification
-        const rStr = pos.unrealizedR !== undefined ? ` (${pos.unrealizedR >= 0 ? '+' : ''}${pos.unrealizedR}R)` : '';
-        this.ui.addNotification({
-          type: isWin ? 'target' : isLiq ? 'liquidation' : 'stop',
-          title: isWin
-            ? `Target Hit • ${pos.asset} ${pos.direction}`
-            : isLiq
-              ? `Liquidated • ${pos.asset} ${pos.direction}`
-              : `Stop Loss Hit • ${pos.asset} ${pos.direction}`,
-          message: `${pnlSign}$${pos.unrealizedPnlUSD}${rStr} closed at ${formattedPrice}`,
-          tradeId: pos.id
-        });
-
-        if (this.signalEngine) {
-          this.signalEngine.onPositionClosed(pos, result, price);
-        }
-        // Cloud-First Guarantee: Sync closed trade to Supabase Cloud immediately
-        this.syncTradeToSupabase(pos).catch(() => { });
+    if (isRelevantPositionTick) {
+      const currentPrices = {};
+      this.paperTrader.openPositions.forEach(pos => {
+        const price = this.cryptoAdapter.getCurrentPrice(pos.asset);
+        if (price) currentPrices[pos.asset] = price;
       });
-      this.updateTradeJournalAndStats();
+
+      const activeAdapter = this.getActiveAdapter();
+      currentPrices[this.currentAsset] = activeAdapter.getCurrentPrice(this.currentAsset);
+
+      const closedTrades = this.paperTrader.updateLivePositions(currentPrices);
+      if (closedTrades.length > 0) {
+        closedTrades.forEach(({ pos, result, price }) => {
+          const isWin = result === 'WIN';
+          if (!isWin) {
+            // REFINED COOLDOWN: 3-minute structural pause on LOSS (falling-knife / revenge trading guard)
+            this.setAssetCooldown(pos.asset, pos.direction, 3 * 60 * 1000);
+          } else {
+            // On WIN: 0 Cooldown — allow immediate trend continuation if fresh setup forms
+            if (this.assetCooldowns) {
+              this.assetCooldowns.delete(`${pos.asset}_${(pos.direction || 'LONG').toUpperCase()}`);
+            }
+          }
+          // Permanently exhaust the completed setup levels for 30 minutes
+          this.markSetupExhausted(pos.asset, pos.direction, pos.entry, pos.target, 30 * 60 * 1000);
+
+          const isLiq = result === 'LIQUIDATED';
+          const title = isWin ? '🎯 TARGET HIT!' : isLiq ? '⚠️ LIQUIDATION EXIT!' : '🛑 STOP LOSS HIT!';
+          const formattedPrice = this.ui.formatPrice(price, '$');
+          const pnlSign = pos.unrealizedPnlUSD >= 0 ? '+' : '';
+          const msg = `${pos.asset} paper trade closed at ${formattedPrice} (${result}). PnL: ${pnlSign}$${pos.unrealizedPnlUSD}`;
+          if (Date.now() > (this._bootQuietUntil || 0)) {
+            this.ui.showToast(title, msg, isWin ? 'success' : 'danger');
+            this.voiceAssistant.speak(`${pos.asset} trade hit ${isWin ? 'Target' : isLiq ? 'Liquidation' : 'Stop loss'}. Position closed.`);
+          }
+
+          // Dispatch persistent notification
+          const rStr = pos.unrealizedR !== undefined ? ` (${pos.unrealizedR >= 0 ? '+' : ''}${pos.unrealizedR}R)` : '';
+          this.ui.addNotification({
+            type: isWin ? 'target' : isLiq ? 'liquidation' : 'stop',
+            title: isWin
+              ? `Target Hit • ${pos.asset} ${pos.direction}`
+              : isLiq
+                ? `Liquidated • ${pos.asset} ${pos.direction}`
+                : `Stop Loss Hit • ${pos.asset} ${pos.direction}`,
+            message: `${pnlSign}$${pos.unrealizedPnlUSD}${rStr} closed at ${formattedPrice}`,
+            tradeId: pos.id
+          });
+
+          if (this.signalEngine) {
+            this.signalEngine.onPositionClosed(pos, result, price);
+          }
+          // Cloud-First Guarantee: Sync closed trade to Supabase Cloud immediately
+          this.syncTradeToSupabase(pos).catch(() => { });
+        });
+        this.updateTradeJournalAndStats();
+      }
     }
 
     // Active Risk Radar & Circuit Breaker: Rapid tick-level threat audit (throttled to 2.5s)
@@ -1336,11 +1351,23 @@ class App {
       setTimeout(() => {
         this._hudRenderScheduled = false;
         this._lastHudRenderAt = Date.now();
+        const hudPrices = {};
+        this.paperTrader.openPositions.forEach(pos => {
+          const p = this.cryptoAdapter.getCurrentPrice(pos.asset);
+          if (p) hudPrices[pos.asset] = p;
+        });
+        const curP = this.getActiveAdapter().getCurrentPrice(this.currentAsset);
+        if (curP) hudPrices[this.currentAsset] = curP;
+
         this.ui.updateOpenPositions(this.paperTrader.openPositions);
-        const liveMetrics = this.paperTrader.getLiveEquity(currentPrices);
+        const liveMetrics = this.paperTrader.getLiveEquity(hudPrices);
         this.ui.updateHeaderAccountHUD(liveMetrics);
         if (this.ui.currentSaaSPage === 'signals' && typeof this.ui.updateSignalLivePrices === 'function') {
-          this.ui.updateSignalLivePrices(currentPrices);
+          const mergedPrices = { ...(this._pendingSignalPrices || {}), ...hudPrices };
+          this._pendingSignalPrices = {};
+          this.ui.updateSignalLivePrices(mergedPrices);
+        } else {
+          this._pendingSignalPrices = {};
         }
       }, delay);
     }

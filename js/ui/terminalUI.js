@@ -117,10 +117,13 @@ export class TerminalUI {
         return;
       }
       searchResults.innerHTML = items.map(m => {
+        const hasLive = !!(m.isLivePrice && m.price > 0);
         const isPos = m.changePercent >= 0;
         const assetSymbol = m.baseAsset || (m.symbol ? m.symbol.replace(/(\/USD|USDT|USD)$/, '') : 'BTC');
         const pairSub = m.name ? `${m.name}` : `${assetSymbol}/USD`;
-        const formattedPrice = m.price >= 1 ? `$${m.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : `$${m.price.toFixed(6)}`;
+        const formattedPrice = hasLive ? this.formatPrice(m.price, '$') : '--';
+        const changeText = hasLive ? `${isPos ? '+' : ''}${Number(m.changePercent || 0).toFixed(2)}%` : 'Syncing...';
+        const changeClass = hasLive ? (isPos ? 'bullish' : 'bearish') : 'neutral';
         const isStarred = this.isStarred(assetSymbol);
 
         return `
@@ -131,8 +134,8 @@ export class TerminalUI {
             </div>
             <div class="search-res-right">
               <span class="search-res-price">${formattedPrice}</span>
-              <span class="search-res-change ${isPos ? 'bullish' : 'bearish'}">
-                ${isPos ? '+' : ''}${m.changePercent.toFixed(2)}%
+              <span class="search-res-change ${changeClass}">
+                ${changeText}
               </span>
             </div>
             <button class="search-star-btn ${isStarred ? 'starred' : ''}" data-asset="${assetSymbol}" title="${isStarred ? 'Remove from Watchlist' : 'Add to Watchlist'}" type="button">
@@ -141,6 +144,19 @@ export class TerminalUI {
           </div>
         `;
       }).join('');
+
+      if (this.callbacks && typeof this.callbacks.onWarmWatchlistAssets === 'function') {
+        const missingSearchAssets = items
+          .filter(m => !m.isLivePrice || !m.price || m.price <= 0)
+          .map(m => m.baseAsset || (m.symbol ? m.symbol.replace(/(\/USD|USDT|USD)$/, '') : ''))
+          .filter(Boolean)
+          .slice(0, 15);
+        if (missingSearchAssets.length > 0) {
+          Promise.resolve(this.callbacks.onWarmWatchlistAssets(missingSearchAssets)).then(() => {
+            this.updateSearchResultLivePrices();
+          }).catch(() => {});
+        }
+      }
 
       searchResults.querySelectorAll('.search-star-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
@@ -2875,20 +2891,29 @@ export class TerminalUI {
     }
 
     if (priceEl && price !== undefined) {
-      const oldPrice = parseFloat(priceEl.dataset.rawPrice || 0);
-      priceEl.dataset.rawPrice = price;
-      priceEl.textContent = this.formatPrice(price);
+      if (price > 0) {
+        const oldPrice = parseFloat(priceEl.dataset.rawPrice || 0);
+        priceEl.dataset.rawPrice = price;
+        priceEl.textContent = this.formatPrice(price);
 
-      if (oldPrice > 0 && price !== oldPrice) {
-        priceEl.classList.remove('tick-up', 'tick-down');
-        void priceEl.offsetWidth; // Trigger reflow for re-animation
-        priceEl.classList.add(price > oldPrice ? 'tick-up' : 'tick-down');
+        if (oldPrice > 0 && price !== oldPrice) {
+          priceEl.classList.remove('tick-up', 'tick-down');
+          void priceEl.offsetWidth; // Trigger reflow for re-animation
+          priceEl.classList.add(price > oldPrice ? 'tick-up' : 'tick-down');
+        }
+      } else {
+        priceEl.textContent = '--';
       }
     }
     if (changeEl && changePercent !== undefined) {
-      const isPos = changePercent >= 0;
-      changeEl.textContent = `${isPos ? '+' : ''}${changePercent.toFixed(2)}%`;
-      changeEl.className = `ticker-change ${isPos ? 'bullish' : 'bearish'}`;
+      if (price > 0) {
+        const isPos = changePercent >= 0;
+        changeEl.textContent = `${isPos ? '+' : ''}${changePercent.toFixed(2)}%`;
+        changeEl.className = `ticker-change ${isPos ? 'bullish' : 'bearish'}`;
+      } else {
+        changeEl.textContent = 'Syncing...';
+        changeEl.className = 'ticker-change neutral';
+      }
     }
     if (sourceEl && source) {
       sourceEl.textContent = source;
@@ -2899,16 +2924,21 @@ export class TerminalUI {
     const mPrice = document.getElementById('m_asset_price');
     const mChg = document.getElementById('m_asset_chg');
     if (mSym && (asset || this.currentAsset)) mSym.textContent = asset || this.currentAsset;
-    if (mPrice && price !== undefined) mPrice.textContent = this.formatPrice(price);
+    if (mPrice && price !== undefined) mPrice.textContent = price > 0 ? this.formatPrice(price) : '--';
     if (mChg && changePercent !== undefined) {
-      const isPos = changePercent >= 0;
-      mChg.textContent = `${isPos ? '+' : ''}${changePercent.toFixed(2)}%`;
-      mChg.className = `m-asset-chg ${isPos ? 'text-bullish' : 'text-bearish'}`;
+      if (price > 0) {
+        const isPos = changePercent >= 0;
+        mChg.textContent = `${isPos ? '+' : ''}${changePercent.toFixed(2)}%`;
+        mChg.className = `m-asset-chg ${isPos ? 'text-bullish' : 'text-bearish'}`;
+      } else {
+        mChg.textContent = 'Syncing...';
+        mChg.className = 'm-asset-chg';
+      }
     }
 
     // Synchronize open search dropdown item if rendered
     const targetAsset = asset || this.currentAsset;
-    if (targetAsset && price !== undefined) {
+    if (targetAsset && price !== undefined && price > 0) {
       const searchItem = document.querySelector(`.search-result-item[data-asset="${targetAsset}"]`);
       if (searchItem) {
         const pSpan = searchItem.querySelector('.search-res-price');
@@ -2922,6 +2952,26 @@ export class TerminalUI {
       }
     }
 
+  }
+
+  updateSearchResultLivePrices() {
+    const searchResults = document.getElementById('crypto_search_results');
+    if (!searchResults || !this.callbacks || typeof this.callbacks.onGetAssetSnapshot !== 'function') return;
+    searchResults.querySelectorAll('.search-result-item').forEach(item => {
+      const asset = item.dataset.asset;
+      if (!asset) return;
+      const snap = this.callbacks.onGetAssetSnapshot(asset);
+      if (!snap || !snap.isLivePrice || !snap.price || snap.price <= 0) return;
+      const pSpan = item.querySelector('.search-res-price');
+      const cSpan = item.querySelector('.search-res-change');
+      if (pSpan) pSpan.textContent = this.formatPrice(snap.price, '$');
+      if (cSpan) {
+        const chg = Number(snap.changePercent || 0);
+        const isPos = chg >= 0;
+        cSpan.className = `search-res-change ${isPos ? 'bullish' : 'bearish'}`;
+        cSpan.textContent = `${isPos ? '+' : ''}${chg.toFixed(2)}%`;
+      }
+    });
   }
 
   loadSetupIntoOrderDesk(levels, direction = 'LONG') {
@@ -4027,7 +4077,7 @@ export class TerminalUI {
   }
 
   updateSignalLivePrices(priceMap = null) {
-    const grid = document.getElementById('signals_grid');
+    const grid = document.getElementById('signals_cards_grid');
     if (!grid) return;
     grid.querySelectorAll('[data-signal-live-id]').forEach(el => {
       const asset = el.getAttribute('data-asset');
@@ -4035,7 +4085,7 @@ export class TerminalUI {
       let liveP = priceMap && priceMap[asset] ? Number(priceMap[asset]) : 0;
       if ((!liveP || liveP <= 0) && this.callbacks && typeof this.callbacks.onGetAssetSnapshot === 'function') {
         const snap = this.callbacks.onGetAssetSnapshot(asset);
-        if (snap && snap.price > 0) liveP = Number(snap.price);
+        if (snap && snap.isLivePrice && snap.price > 0) liveP = Number(snap.price);
       }
       if (!liveP || liveP <= 0) return;
 
@@ -4288,7 +4338,7 @@ export class TerminalUI {
       const snap = (this.callbacks && typeof this.callbacks.onGetAssetSnapshot === 'function')
         ? this.callbacks.onGetAssetSnapshot(s.asset)
         : null;
-      const liveP = snap && snap.price > 0 ? Number(snap.price) : 0;
+      const liveP = (snap && snap.isLivePrice && snap.price > 0) ? Number(snap.price) : 0;
       const liveInfo = this.computeSignalLiveState(s, liveP);
 
       return `
@@ -4396,7 +4446,7 @@ export class TerminalUI {
             const snap = typeof this.callbacks.onGetAssetSnapshot === 'function'
               ? this.callbacks.onGetAssetSnapshot(sym)
               : null;
-            return !snap || !snap.price || snap.price <= 0;
+            return !snap || !snap.isLivePrice || !snap.price || snap.price <= 0;
           })
       ));
       if (missingAssets.length > 0) {

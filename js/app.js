@@ -1080,23 +1080,16 @@ class App {
           continue;
         }
 
-        // Anomaly Guard 3: Rapid Shield-Cut loop glitch trades (SHIELD_EMERGENCY closed within <= 3 minutes)
-        const durationMs = closedAtTime - openedAtTime;
-        if (parsedMeta.exitReason === 'SHIELD_EMERGENCY' && durationMs <= 3 * 60 * 1000) {
-          console.warn(`[Cloud Sanitizer] Purging Shield-Cut loop glitch trade ${ct.id} (${ct.asset}): dur=${Math.round(durationMs / 1000)}s, pnl=${pnlUSD}`);
-          corruptedIdsToDelete.push(ct.id);
-          continue;
-        }
-
-        // Anomaly Guard 4: Fake seed-price (e.g. $1.25 fallback) or over-loss circuit breaker glitch trades
+        // Anomaly Guard 4: Genuine fake seed-price glitch trades (e.g. $1.25 dummy fallback)
+        // Note: Over-loss circuit-breaker trades are NEVER deleted (which would erase real losses and inflate balance);
+        // they fall through to Anomaly Guard 2 to be accurately clamped to isolated margin.
         const isCircuitExit = ['STRUCTURAL_INVALIDATION', 'SHIELD_EMERGENCY', 'BENCHMARK_COLLAPSE'].includes(parsedMeta.exitReason);
         if (isCircuitExit && exitPrice !== null) {
           const entryP = Number(ct.entry_price) || 0;
           const dummySeedSet = new Set([1.25, 77800, 2550, 155, 28.5, 12.18, 0.142, 5.15, 2.05, 0.58, 0.355, 595, 4.25, 71.5, 345, 9.85, 7.9, 8.35, 3.65, 158, 0.135, 5.65, 21.4, 5.1, 1.38, 1.62, 0.0000105, 0.0000185, 4.85, 0.24, 0.19, 0.42, 1520, 0.185, 0.46, 42.5]);
           const isFakeSeedExit = dummySeedSet.has(exitPrice) && entryP > 0 && Math.abs(entryP - exitPrice) / entryP > 0.015;
-          const isOverLossCircuit = rMultiple < -1.05;
-          if (isFakeSeedExit || isOverLossCircuit) {
-            console.warn(`[Cloud Sanitizer] Purging fake-price/over-loss circuit trade ${ct.id} (${ct.asset}): exit=${exitPrice}, pnl=${pnlUSD}, R=${rMultiple}`);
+          if (isFakeSeedExit) {
+            console.warn(`[Cloud Sanitizer] Purging fake-seed-price circuit trade ${ct.id} (${ct.asset}): exit=${exitPrice}, pnl=${pnlUSD}, R=${rMultiple}`);
             corruptedIdsToDelete.push(ct.id);
             continue;
           }
@@ -1272,22 +1265,36 @@ class App {
 
             if (cs.status === 'SIGNAL_ACTIVE' && !alreadyOpen) {
               const adapter = this.getActiveAdapter();
-              const curP = adapter ? adapter.getCurrentPrice(cs.asset) : Number(cs.entry_price);
+              const hasLive = adapter && (typeof adapter.hasLivePrice !== 'function' || adapter.hasLivePrice(cs.asset));
+              const curP = hasLive ? Number(adapter.getCurrentPrice(cs.asset) || 0) : 0;
+              if (!curP || curP <= 0) continue;
+
               const isLong = csDir === 'LONG';
+              const origEntry = Number(cs.entry_price);
               const slP = Number(cs.stop_loss);
               const tpP = Number(cs.target_price);
               const inZone = isLong ? (curP > slP && curP < tpP) : (curP < slP && curP > tpP);
-              if (inZone) {
-                await this.handleAutoPilotSignalFill({
-                  id: cs.id,
-                  asset: cs.asset,
-                  direction: cs.direction,
-                  entryPrice: Number(cs.entry_price),
-                  stopLossPrice: slP,
-                  takeProfitPrice: tpP,
-                  riskReward: Number(cs.rr_ratio) || 2.5
-                });
-              }
+              if (!inZone) continue;
+
+              // Anti-Chasing & Honest Fill Guard: never enter retroactively at stale signal.entry_price
+              // if price already ran >35% toward TP, or remaining R:R dropped below 1.5
+              const totalRun = Math.abs(tpP - origEntry);
+              const chasedDist = isLong ? Math.max(0, curP - origEntry) : Math.max(0, origEntry - curP);
+              const chasedPct = totalRun > 0 ? (chasedDist / totalRun) : 1;
+              const remRisk = Math.abs(curP - slP);
+              const remReward = Math.abs(tpP - curP);
+              const remRR = remRisk > 0 ? (remReward / remRisk) : 0;
+              if (chasedPct > 0.35 || remRR < 1.5) continue;
+
+              await this.handleAutoPilotSignalFill({
+                id: cs.id,
+                asset: cs.asset,
+                direction: cs.direction,
+                entryPrice: curP,
+                stopLossPrice: slP,
+                takeProfitPrice: tpP,
+                riskReward: +remRR.toFixed(2)
+              });
             }
           }
         }
@@ -2154,13 +2161,28 @@ class App {
       return;
     }
 
+    const fillEntry = Number(signal.entryPrice);
+    const slNum = Number(signal.stopLossPrice);
+    const tpNum = Number(signal.takeProfitPrice);
+    if (!fillEntry || fillEntry <= 0 || !slNum || !tpNum) return;
+
+    // Pre-flight live market check: never fill a signal if live market already crossed TP or SL
+    const adapter = this.getActiveAdapter();
+    const liveP = (adapter && (!adapter.hasLivePrice || adapter.hasLivePrice(signal.asset)))
+      ? Number(adapter.getCurrentPrice(signal.asset) || 0)
+      : 0;
+    if (liveP > 0) {
+      if (sigDir === 'LONG' && (liveP <= slNum || liveP >= tpNum)) return;
+      if (sigDir === 'SHORT' && (liveP >= slNum || liveP <= tpNum)) return;
+    }
+
     const lev = settings.leverage || 20;
     const marginUSD = settings.marginUSD || 20;
     const notional = +(marginUSD * lev).toFixed(2);
-    const rawPos = notional / signal.entryPrice;
-    const posSize = signal.entryPrice >= 1000
+    const rawPos = notional / fillEntry;
+    const posSize = fillEntry >= 1000
       ? +rawPos.toFixed(6)
-      : (signal.entryPrice >= 1 ? +rawPos.toFixed(4) : +rawPos.toFixed(2));
+      : (fillEntry >= 1 ? +rawPos.toFixed(4) : +rawPos.toFixed(2));
     const rr = Number(signal.riskReward) || 2.0;
 
     // Lock before executing to prevent async race duplicates

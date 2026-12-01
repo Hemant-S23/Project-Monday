@@ -201,13 +201,27 @@ async function main() {
       const now = Date.now();
       const priceDelta = isLong ? (exitPrice - entry) : (entry - exitPrice);
       const grossPnl = +(priceDelta * posSize).toFixed(2);
-      const fees = Number(meta.feesUSD || 0);
-      const netPnl = +(grossPnl - fees).toFixed(2);
+      const entryNotional = +(entry * posSize).toFixed(2);
+      const exitNotional = +(exitPrice * posSize).toFixed(2);
+      const entryFee = +(entryNotional * 0.0005).toFixed(2);
+      const exitRate = exitResult === 'WIN' ? 0.0002 : 0.0005;
+      const exitFee = +(exitNotional * exitRate).toFixed(2);
+      const fees = +(entryFee + exitFee).toFixed(2);
+      let netPnl = +(grossPnl - fees).toFixed(2);
+      let clampedGross = grossPnl;
+      if (riskUSD > 0 && netPnl < -riskUSD) {
+        clampedGross = -riskUSD;
+        netPnl = -riskUSD;
+      }
       const rMultiple = +(netPnl / (riskUSD || 1)).toFixed(2);
 
       meta.closedAt = now;
       meta.exitReason = exitReason;
-      meta.grossPnLUSD = grossPnl;
+      meta.grossPnLUSD = clampedGross;
+      meta.feesUSD = fees;
+      meta.totalFeesUSD = fees;
+      meta.brokerageFeeUSD = fees;
+      meta.gstUSD = 0;
 
       await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.${encodeURIComponent(pos.id)}`, {
         method: 'PATCH',
@@ -301,20 +315,31 @@ async function main() {
     }
 
     const market = await getLivePriceAnd5MCandles(sig.asset);
-    const curPrice = market ? market.price : Number(sig.entry_price);
-    const entry = Number(sig.entry_price);
+    if (!market || !market.price || market.price <= 0) continue;
+    const curPrice = market.price;
+    const origEntry = Number(sig.entry_price);
     const sl = Number(sig.stop_loss);
     const tp = Number(sig.target_price);
     const isLong = dir === 'LONG';
     const inZone = isLong ? (curPrice > sl && curPrice < tp) : (curPrice < sl && curPrice > tp);
     if (!inZone) continue;
 
+    // Anti-Chasing & Honest Fill Guard: block stale signal fills if price already moved >35% toward TP or R:R < 1.5
+    const totalRun = Math.abs(tp - origEntry);
+    const chasedDist = isLong ? Math.max(0, curPrice - origEntry) : Math.max(0, origEntry - curPrice);
+    const chasedPct = totalRun > 0 ? (chasedDist / totalRun) : 1;
+    const remRisk = Math.abs(curPrice - sl);
+    const remReward = Math.abs(tp - curPrice);
+    const remRR = remRisk > 0 ? +(remReward / remRisk).toFixed(2) : 0;
+    if (chasedPct > 0.35 || remRR < 1.5) continue;
+
+    const entry = curPrice;
     const now = Date.now();
     const tradeId = `TRD-${userId.slice(0, 6)}-${now.toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`;
     const { notional, posSize } = computePositionSize(settings.marginUSD, settings.leverage, entry);
-    const rr = Number(sig.rr_ratio) || settings.minRR;
+    const rr = remRR;
     const rewardUSD = +(settings.marginUSD * rr).toFixed(2);
-    const estFee = +(notional * 0.0005 * 2 * 1.18).toFixed(2);
+    const estFee = +(notional * 0.0005 * 2).toFixed(2);
 
     const tradeMeta = {
       strategyName: '20x Isolated HTF-Trend Pullback (24/7 Cloud)',

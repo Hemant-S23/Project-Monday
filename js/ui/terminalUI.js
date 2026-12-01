@@ -4832,14 +4832,57 @@ export class TerminalUI {
     const mPf = document.getElementById('modal_stat_pf');
     const mStreak = document.getElementById('modal_stat_streak');
 
-    if (mBal) mBal.textContent = this.formatMoney(analytics.balance);
-    if (mTrades) mTrades.textContent = `${analytics.totalTrades} (${analytics.winCount}W / ${analytics.lossCount}L)`;
-    if (mWinRate) mWinRate.textContent = `${analytics.winRate}%`;
-    if (mTotalR) mTotalR.textContent = `${analytics.totalR >= 0 ? '+' : ''}${analytics.totalR}R (${this.formatMoney(analytics.totalPnlUSD, { signed: true })})`;
-    if (mPf) mPf.textContent = `${analytics.profitFactor}`;
-    if (mStreak) mStreak.textContent = `${analytics.maxLosingStreak}`;
+    const setMetricTone = (el, tone) => {
+      if (!el) return;
+      el.classList.remove('text-bullish', 'text-bearish', 'text-muted', 'metric-tone-profit', 'metric-tone-cyan', 'metric-tone-warn', 'metric-tone-risk', 'metric-tone-neutral', 'metric-tone-muted');
+      if (tone) el.classList.add(`metric-tone-${tone}`);
+    };
+
+    const totalTradesNum = Number(analytics.totalTrades || 0);
+    const totalPnlUsd = Number(analytics.totalPnlUSD || 0);
+    const totalRVal = Number(analytics.totalR || 0);
+    const winRateVal = Number(analytics.winRate || 0);
+    const pfRaw = analytics.profitFactor;
+    const pfVal = parseFloat(pfRaw);
+    const streakVal = Number(analytics.maxLosingStreak || 0);
+    const feesVal = Math.abs(Number(analytics.totalFeesUSD || 0));
+
+    if (mBal) {
+      mBal.textContent = this.formatMoney(analytics.balance);
+      setMetricTone(mBal, totalTradesNum === 0 ? 'neutral' : (totalPnlUsd >= 0 ? 'profit' : 'risk'));
+    }
+    if (mTrades) {
+      const wins = Number(analytics.winCount || 0);
+      const losses = Number(analytics.lossCount || 0);
+      mTrades.innerHTML = `${totalTradesNum} (<span class="metric-tone-profit">${wins}W</span> / <span class="metric-tone-risk">${losses}L</span>)`;
+      setMetricTone(mTrades, 'neutral');
+    }
+    if (mWinRate) {
+      mWinRate.textContent = `${analytics.winRate}%`;
+      const wrTone = totalTradesNum === 0 ? 'neutral' : (winRateVal >= 50 ? 'profit' : (winRateVal >= 35 ? 'warn' : 'risk'));
+      setMetricTone(mWinRate, wrTone);
+    }
+    if (mTotalR) {
+      mTotalR.textContent = `${totalRVal >= 0 ? '+' : ''}${analytics.totalR}R (${this.formatMoney(analytics.totalPnlUSD, { signed: true })})`;
+      setMetricTone(mTotalR, totalTradesNum === 0 ? 'neutral' : (totalRVal >= 0 ? 'profit' : 'risk'));
+    }
+    if (mPf) {
+      mPf.textContent = `${analytics.profitFactor}`;
+      const pfTone = totalTradesNum === 0
+        ? 'neutral'
+        : (pfRaw === '∞' || (!isNaN(pfVal) && pfVal >= 1.5) ? 'profit' : (!isNaN(pfVal) && pfVal >= 1.0 ? 'warn' : 'risk'));
+      setMetricTone(mPf, pfTone);
+    }
+    if (mStreak) {
+      mStreak.textContent = `${streakVal}`;
+      const streakTone = streakVal >= 10 ? 'risk' : (streakVal >= 5 ? 'warn' : 'neutral');
+      setMetricTone(mStreak, streakTone);
+    }
     const mFees = document.getElementById('modal_stat_fees');
-    if (mFees) mFees.textContent = this.formatMoney(-Math.abs(Number(analytics.totalFeesUSD || 0)), { signed: true });
+    if (mFees) {
+      mFees.textContent = this.formatMoney(-feesVal, { signed: true });
+      setMetricTone(mFees, feesVal > 0 ? 'muted' : 'neutral');
+    }
 
     // Journal Trades Table / Cards
     const tableBody = document.getElementById('journal_trades_tbody');

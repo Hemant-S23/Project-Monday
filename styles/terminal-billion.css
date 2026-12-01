@@ -8023,6 +8023,35 @@ html, body {
   margin-top: 4px !important;
 }
 
+/* Minimalist Value-Only Semantic Color Coding (Trade Journal KPIs) */
+.metric-value.metric-tone-profit,
+.metric-tone-profit {
+  color: #34d399 !important;
+}
+
+.metric-value.metric-tone-cyan,
+.metric-tone-cyan {
+  color: #38bdf8 !important;
+}
+
+.metric-value.metric-tone-warn,
+.metric-tone-warn {
+  color: #fbbf24 !important;
+}
+
+.metric-value.metric-tone-risk,
+.metric-tone-risk {
+  color: #fb7185 !important;
+}
+
+.metric-value.metric-tone-neutral {
+  color: #f8fafc !important;
+}
+
+.metric-value.metric-tone-muted {
+  color: #94a3b8 !important;
+}
+
 /* Journal Table */
 .journal-table {
   width: 100% !important;

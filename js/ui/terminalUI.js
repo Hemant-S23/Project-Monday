@@ -200,6 +200,7 @@ export class TerminalUI {
     if (syncCloud && this.callbacks && typeof this.callbacks.onCurrencyChange === 'function') {
       this.callbacks.onCurrencyChange(next);
     }
+    this.syncMobileRibbonOffset();
   }
 
   getStarredAssets(market = this.currentMarket) {

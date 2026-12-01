@@ -1697,11 +1697,26 @@ html, body {
   .header-actions {
     order: 2 !important;
     margin-left: auto !important;
-    flex-shrink: 0 !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    justify-content: flex-end !important;
     gap: 6px !important;
-    height: 38px !important;
+    min-height: 38px !important;
+    height: auto !important;
     display: flex !important;
     align-items: center !important;
+    flex-wrap: wrap !important;
+  }
+
+  .header-actions .account-pill {
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .header-actions .account-balance,
+  .live-ticker-box .ticker-price {
+    font-variant-numeric: tabular-nums !important;
   }
 
   .header-ticker-strip {
@@ -1717,6 +1732,66 @@ html, body {
     gap: 10px !important;
     min-width: 0 !important;
     box-sizing: border-box !important;
+    flex-wrap: wrap !important;
+  }
+}
+
+@media (max-width: 1520px) and (min-width: 901px) {
+  .header-actions {
+    gap: 5px !important;
+  }
+  .header-actions .account-pill {
+    padding: 4px 10px !important;
+    gap: 6px !important;
+  }
+  .header-actions .account-balance {
+    font-size: 0.88rem !important;
+  }
+  .header-actions .header-ledger-btn {
+    padding: 5px 10px !important;
+    font-size: 0.74rem !important;
+  }
+  .header-actions .autopilot-toggle-wrapper {
+    padding: 4px 8px !important;
+    gap: 6px !important;
+  }
+}
+
+@media (max-width: 1360px) and (min-width: 901px) {
+  .header-actions .currency-switch-pill .curr-ext {
+    display: none !important;
+  }
+  .header-actions .currency-switch-pill .curr-opt {
+    padding: 3.5px 6.5px !important;
+    font-size: 0.62rem !important;
+  }
+  .header-actions .account-balance {
+    font-size: 0.84rem !important;
+  }
+  .live-ticker-box {
+    padding: 4px 10px !important;
+    gap: 6px !important;
+  }
+  .live-ticker-box .ticker-price {
+    font-size: 0.88rem !important;
+  }
+  .live-ticker-box .ticker-change {
+    font-size: 0.76rem !important;
+  }
+}
+
+@media (max-width: 1120px) and (min-width: 901px) {
+  .header-actions .header-ledger-btn > span:not(.signals-header-pill) {
+    display: none !important;
+  }
+  .header-actions .header-ledger-btn {
+    padding: 6px 9px !important;
+  }
+  .header-actions .autopilot-text {
+    font-size: 0.68rem !important;
+  }
+  .header-ticker-strip .feed-badge {
+    display: none !important;
   }
 }
 
@@ -8560,10 +8635,25 @@ html, body {
   }
 
   .terminal-header {
-    height: 50px !important;
-    min-height: 50px !important;
-    padding: 0 8px !important;
-    gap: 6px !important;
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    height: 48px !important;
+    min-height: 48px !important;
+    max-height: 48px !important;
+    padding: 0 6px !important;
+    gap: 5px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  .mobile-drawer-toggle {
+    width: 30px !important;
+    height: 30px !important;
+    flex-shrink: 0 !important;
+    font-size: 1.05rem !important;
   }
 
   .mobile-top-brand {
@@ -8574,36 +8664,98 @@ html, body {
   }
 
   .mobile-asset-pill {
-    padding: 4px 8px !important;
-    gap: 5px !important;
-    font-size: 0.72rem !important;
+    flex: 0 1 auto !important;
     min-width: 0 !important;
+    width: auto !important;
     max-width: 100% !important;
+    height: 30px !important;
+    padding: 0 8px !important;
+    gap: 4px !important;
+    display: inline-flex !important;
+    align-items: center !important;
     overflow: hidden !important;
     white-space: nowrap !important;
   }
 
-  .header-actions {
-    gap: 6px !important;
+  .mobile-asset-pill .m-asset-sym {
     flex-shrink: 0 !important;
+    font-size: clamp(0.68rem, 2.7vw, 0.78rem) !important;
+    font-weight: 800 !important;
+  }
+
+  .mobile-asset-pill .m-asset-price {
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    font-family: var(--font-mono) !important;
+    font-variant-numeric: tabular-nums !important;
+    font-size: clamp(0.66rem, 2.5vw, 0.76rem) !important;
+    font-weight: 700 !important;
+  }
+
+  .mobile-asset-pill .m-asset-chg {
+    flex-shrink: 0 !important;
+    font-family: var(--font-mono) !important;
+    font-variant-numeric: tabular-nums !important;
+    font-size: clamp(0.6rem, 2.1vw, 0.68rem) !important;
+    font-weight: 700 !important;
+  }
+
+  .mobile-asset-pill .m-caret {
+    flex-shrink: 0 !important;
+    font-size: 0.65rem !important;
+    opacity: 0.75 !important;
+  }
+
+  .header-actions {
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin-left: auto !important;
+    gap: 4px !important;
+    display: flex !important;
+    align-items: center !important;
+    flex-wrap: nowrap !important;
   }
 
   .header-actions .account-pill {
-    padding: 4px 8px !important;
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: 30px !important;
+    padding: 0 4px 0 8px !important;
     gap: 5px !important;
+    overflow: hidden !important;
+  }
+
+  .header-actions .account-pill-main {
+    min-width: 0 !important;
+    display: flex !important;
+    align-items: center !important;
   }
 
   .header-actions .account-balance {
-    font-size: 0.78rem !important;
+    font-size: clamp(0.68rem, 2.7vw, 0.8rem) !important;
+    font-weight: 800 !important;
+    font-variant-numeric: tabular-nums !important;
+    white-space: nowrap !important;
+    line-height: 1 !important;
   }
 
   .header-actions .currency-switch-pill {
-    padding: 1.5px !important;
+    padding: 2px !important;
+    gap: 1px !important;
+    flex-shrink: 0 !important;
   }
 
   .header-actions .currency-switch-pill .curr-opt {
-    font-size: 0.6rem !important;
-    padding: 3px 6px !important;
+    font-size: 0.58rem !important;
+    font-weight: 800 !important;
+    padding: 3px 5.5px !important;
+    line-height: 1 !important;
   }
 
   .header-actions .currency-switch-pill .curr-ext {
@@ -8614,6 +8766,42 @@ html, body {
     width: 30px !important;
     height: 30px !important;
     flex-shrink: 0 !important;
+    font-size: 0.92rem !important;
+  }
+
+  @media (max-width: 440px) {
+    .terminal-header {
+      gap: 4px !important;
+      padding: 0 5px !important;
+    }
+    .mobile-drawer-toggle,
+    .mobile-search-toggle-btn {
+      width: 28px !important;
+      height: 28px !important;
+    }
+    .mobile-asset-pill {
+      height: 28px !important;
+      padding: 0 7px !important;
+      gap: 3px !important;
+    }
+    .mobile-asset-pill .m-caret {
+      display: none !important;
+    }
+    .header-actions .account-pill {
+      height: 28px !important;
+      padding: 0 3px 0 7px !important;
+      gap: 4px !important;
+    }
+    .header-actions .currency-switch-pill .curr-opt {
+      font-size: 0.56rem !important;
+      padding: 2.5px 5px !important;
+    }
+  }
+
+  @media (max-width: 380px) {
+    .mobile-asset-pill .m-asset-chg {
+      display: none !important;
+    }
   }
 
   .saas-app-container {

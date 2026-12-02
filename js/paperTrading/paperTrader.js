@@ -280,10 +280,10 @@ export class PaperTrader {
     let canonicalReason = 'MANUAL';
     let baseResult = 'MANUAL';
     if (resultType === 'WIN' || resultType === 'TAKE_PROFIT') {
-      canonicalReason = 'WIN';
+      canonicalReason = 'TAKE_PROFIT';
       baseResult = 'WIN';
     } else if (resultType === 'LOSS' || resultType === 'STOP_LOSS') {
-      canonicalReason = 'LOSS';
+      canonicalReason = 'STOP_LOSS';
       baseResult = 'LOSS';
     } else if (resultType === 'LIQUIDATED' || resultType === 'LIQUIDATION') {
       canonicalReason = 'LIQUIDATED';
@@ -303,7 +303,7 @@ export class PaperTrader {
     if (baseResult === 'LIQUIDATED' && pos.stopLoss) {
       console.warn(`[PaperTrader] Protected: Trade ${pos.id} had Stop Loss at ${pos.stopLoss}. Executing as LOSS (Stop Loss) instead of liquidation.`);
       baseResult = 'LOSS';
-      canonicalReason = 'LOSS';
+      canonicalReason = 'STOP_LOSS';
     }
 
     // STRICT LIMIT / STOP FILL EXECUTION (Exchange Order Book Standards)
@@ -334,7 +334,7 @@ export class PaperTrader {
         if (slNum > 0 && (isLong ? actualExit < slNum : actualExit > slNum)) {
           actualExit = slNum;
           baseResult = 'LOSS';
-          canonicalReason = 'LOSS';
+          canonicalReason = 'STOP_LOSS';
         }
       }
       if (pos.target) {
@@ -342,7 +342,7 @@ export class PaperTrader {
         if (tpNum > 0 && (isLong ? actualExit > tpNum : actualExit < tpNum)) {
           actualExit = tpNum;
           baseResult = 'WIN';
-          canonicalReason = 'WIN';
+          canonicalReason = 'TAKE_PROFIT';
         }
       }
     }
@@ -380,16 +380,17 @@ export class PaperTrader {
       // In isolated margin, a single trade can NEVER lose more than its locked margin.
       if (margin > 0 && pnlUSD < -margin) {
         console.warn(`[PaperTrader] Isolated Margin Cap triggered for ${pos.asset} (${pos.id}): Clamped PnL from ${pnlUSD} to -${margin}`);
-        grossPnlUSD = -margin;
         pnlUSD = -margin;
+        // Double-entry invariant: grossPnlUSD - totalCharges === pnlUSD
+        grossPnlUSD = +(pnlUSD + totalCharges).toFixed(2);
       }
 
       const risk = Number(pos.riskUSD) || 0;
       rMultiple = risk > 0 ? +(pnlUSD / risk).toFixed(2) : 0;
-      if (baseResult === 'MANUAL' || baseResult === 'CIRCUIT_BREAKER' || (baseResult === 'LOSS' && pnlUSD >= 0)) {
-        if (baseResult === 'LOSS' && pnlUSD >= 0) {
-          canonicalReason = 'BREAKEVEN_LOCK';
-        }
+      if (baseResult === 'LOSS' && (pos.breakEvenLocked || pnlUSD >= 0)) {
+        canonicalReason = 'BREAKEVEN_LOCK';
+        result = pnlUSD > 0 ? 'WIN' : pnlUSD < 0 ? 'LOSS' : 'BREAKEVEN';
+      } else if (baseResult === 'MANUAL' || baseResult === 'CIRCUIT_BREAKER') {
         result = pnlUSD > 0 ? 'WIN' : pnlUSD < 0 ? 'LOSS' : 'BREAKEVEN';
       }
     }
@@ -508,11 +509,13 @@ export class PaperTrader {
             console.warn(`[PaperTrader] Coinbase candle fetch failed for ${pos.asset} catch-up:`, fetchErr.message);
           }
 
-          // Fallback to adapter candle cache / synthetic if REST failed
-          if ((!candles || candles.length === 0) && cryptoAdapter && typeof cryptoAdapter.getHistoricalCandles === 'function') {
+          // Only use cached adapter candles if they are genuine live candles (never synthetic random fallback)
+          const isCachedSynthetic = cryptoAdapter && typeof cryptoAdapter.isAssetSynthetic === 'function' && cryptoAdapter.isAssetSynthetic(cleanAsset);
+          if ((!candles || candles.length === 0) && !isCachedSynthetic && cryptoAdapter && typeof cryptoAdapter.getHistoricalCandles === 'function') {
             try {
               const cached = await cryptoAdapter.getHistoricalCandles(cleanAsset, '5M');
-              if (Array.isArray(cached) && cached.length > 0) {
+              const stillSynthetic = typeof cryptoAdapter.isAssetSynthetic === 'function' && cryptoAdapter.isAssetSynthetic(cleanAsset);
+              if (!stillSynthetic && Array.isArray(cached) && cached.length > 0) {
                 candles = cached.map(c => ({
                   time: typeof c.time === 'number' ? (c.time > 1e11 ? c.time : c.time * 1000) : Date.now(),
                   low: c.low,
@@ -532,8 +535,8 @@ export class PaperTrader {
         let hitTime = null;
 
         if (candles && candles.length > 0) {
-          // Check candles that closed during or after trade opened
-          const relevantCandles = candles.filter(c => c.time >= (openedTime - 60000));
+          // Only inspect 5M candles that started strictly AT or AFTER position open (never pre-entry wicks)
+          const relevantCandles = candles.filter(c => c.time >= openedTime);
           const initSl = Number(pos.initialStopLoss || pos.stopLoss || 0);
           const initRiskDist = initSl > 0 ? Math.abs(pos.entry - initSl) : 0;
 
@@ -593,8 +596,9 @@ export class PaperTrader {
           }
         }
 
-        // Final safety net: if candles were unavailable or didn't trigger, but live price is past level
-        if (!hitResult && cryptoAdapter && typeof cryptoAdapter.getCurrentPrice === 'function') {
+        // Final safety net: only trigger on verified live exchange price (never stale/seed cache)
+        const canTrustLive = cryptoAdapter && (typeof cryptoAdapter.hasLivePrice !== 'function' || cryptoAdapter.hasLivePrice(cleanAsset));
+        if (!hitResult && canTrustLive && typeof cryptoAdapter.getCurrentPrice === 'function') {
           const livePrice = Number(cryptoAdapter.getCurrentPrice(cleanAsset) || 0);
           if (livePrice > 0) {
             const hitStop = pos.stopLoss ? (isLong ? (livePrice <= pos.stopLoss) : (livePrice >= pos.stopLoss)) : false;
@@ -753,17 +757,19 @@ export class PaperTrader {
     });
 
     const totalTrades = filtered.length;
-    const wins = filtered.filter(t => t.result === 'WIN' || (Number(t.pnlUSD || 0) > 0));
-    const losses = filtered.filter(t => t.result === 'LOSS' || t.result === 'LIQUIDATED' || (Number(t.pnlUSD || 0) < 0));
-    const breakevens = filtered.filter(t => t.result === 'BREAKEVEN' || (Number(t.pnlUSD || 0) === 0 && t.result !== 'LIQUIDATED'));
+    const wins = filtered.filter(t => Number(t.pnlUSD || 0) > 0 || (Number(t.pnlUSD || 0) === 0 && t.result === 'WIN'));
+    const losses = filtered.filter(t => t.result === 'LIQUIDATED' || Number(t.pnlUSD || 0) < 0);
+    const breakevens = filtered.filter(t => Number(t.pnlUSD || 0) === 0 && t.result !== 'WIN' && t.result !== 'LIQUIDATED');
 
-    const totalBrokerage = +filtered.reduce((acc, t) => {
-      const b = Number(t.brokerageFeeUSD !== undefined ? t.brokerageFeeUSD : (t.totalFeesUSD ? +(t.totalFeesUSD / 1.18).toFixed(2) : (t.feesUSD ? +(t.feesUSD / 1.18).toFixed(2) : 0)));
-      return acc + b;
-    }, 0).toFixed(2);
     const totalGST = +filtered.reduce((acc, t) => {
-      const g = Number(t.gstUSD !== undefined ? t.gstUSD : (t.totalFeesUSD ? +(t.totalFeesUSD - (t.totalFeesUSD / 1.18)).toFixed(2) : (t.feesUSD ? +(t.feesUSD - (t.feesUSD / 1.18)).toFixed(2) : 0)));
+      const g = Number(t.gstUSD ?? 0);
       return acc + g;
+    }, 0).toFixed(2);
+    const totalBrokerage = +filtered.reduce((acc, t) => {
+      const fees = Number(t.totalChargesUSD || t.totalFeesUSD || t.feesUSD || 0);
+      const g = Number(t.gstUSD ?? 0);
+      const b = Number(t.brokerageFeeUSD !== undefined ? t.brokerageFeeUSD : +(fees - g).toFixed(2));
+      return acc + b;
     }, 0).toFixed(2);
     const totalCharges = +(totalBrokerage + totalGST).toFixed(2);
     const netSettledPnl = +filtered.reduce((acc, t) => acc + (Number(t.pnlUSD) || 0), 0).toFixed(2);
@@ -807,9 +813,9 @@ export class PaperTrader {
   getAnalytics() {
     const closed = this.trades.filter(t => t.status === 'CLOSED');
     const totalTrades = closed.length;
-    const wins = closed.filter(t => t.result === 'WIN' || (Number(t.pnlUSD || 0) > 0));
-    const losses = closed.filter(t => t.result === 'LOSS' || t.result === 'LIQUIDATED' || (Number(t.pnlUSD || 0) < 0));
-    const breakevens = closed.filter(t => t.result === 'BREAKEVEN' || (Number(t.pnlUSD || 0) === 0 && t.result !== 'LIQUIDATED'));
+    const wins = closed.filter(t => Number(t.pnlUSD || 0) > 0 || (Number(t.pnlUSD || 0) === 0 && t.result === 'WIN'));
+    const losses = closed.filter(t => t.result === 'LIQUIDATED' || Number(t.pnlUSD || 0) < 0);
+    const breakevens = closed.filter(t => Number(t.pnlUSD || 0) === 0 && t.result !== 'WIN' && t.result !== 'LIQUIDATED');
 
     const winRate = totalTrades > 0 ? +((wins.length / totalTrades) * 100).toFixed(1) : 0;
     const totalR = +closed.reduce((acc, t) => acc + (t.rMultiple || 0), 0).toFixed(2);

@@ -147,7 +147,9 @@ export class NewsContextEngine {
               title: item.title,
               category: isHighImpact ? 'Regulatory / Macro' : 'Crypto Market',
               impact: isHighImpact ? 'Market Moving' : 'Relevant',
-              riskLevel: isHighImpact ? 'High' : 'Low',
+              // Regular RSS articles stay at Medium max so past headlines (e.g. liquidation recaps)
+              // never trigger emergency circuit breakers; only verified activeShockEvents set riskLevel='High'
+              riskLevel: isHighImpact ? 'Medium' : 'Low',
               timestamp: pubTime,
               timeWindow: this.formatRelativeTime(pubTime),
               affectedAssets: ['BTC', 'ETH', 'SOL', 'Crypto'],
@@ -347,12 +349,12 @@ export class NewsContextEngine {
     const matchedShock = relevant.find(e => e.riskLevel === 'High' && activeShockIds.has(e.id));
     const hasShock = !!matchedShock;
 
-    // 2. Scheduled High-Impact Event Danger Zone (Active strictly within ±15 minutes of scheduled drop)
+    // 2. Scheduled High-Impact Event Danger Zone (Upcoming scheduled release within next 15m or released <5m ago)
     const imminentHighEvent = relevant.find(e => {
-      if (e.riskLevel !== 'High') return false;
+      if (e.riskLevel !== 'High' || e.id?.startsWith('RSS-')) return false;
       if (!e.timestamp) return false;
-      const diffMs = Math.abs(now - e.timestamp);
-      return diffMs <= 15 * 60 * 1000; // ±15 minutes window
+      const msUntilEvent = e.timestamp - now;
+      return msUntilEvent >= -(5 * 60 * 1000) && msUntilEvent <= (15 * 60 * 1000);
     });
 
     const isShieldTriggered = !!(hasShock || imminentHighEvent);

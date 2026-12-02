@@ -542,29 +542,11 @@ export class CryptoAdapter extends MarketAdapter {
   }
 
   startHeartbeatSimulation() {
-    // Fallback heartbeat when WS is disconnected
-    this.simulationTimer = setInterval(() => {
-      if (!this.isWsConnected) {
-        const assets = Array.from(new Set(['BTC', 'ETH', 'SOL', ...Array.from(this.subscribers.keys())]));
-        for (const asset of assets) {
-          if (!this.cache[asset] || !this.cache[asset].isLivePrice) continue;
-          const current = this.cache[asset].price || (asset === 'BTC' ? 82960 : asset === 'SOL' ? 150 : 1);
-          const jitter = (Math.random() - 0.495) * (current * 0.0003);
-          const newPrice = +(current + jitter);
-          this.cache[asset].price = newPrice;
-          this.updateLatestCandle(asset, newPrice);
-
-          this.emit(asset, {
-            asset,
-            price: newPrice,
-            changePercent: this.cache[asset].changePercent || 0,
-            volume: this.cache[asset].volume || 14500,
-            source: 'Coinbase-Live',
-            timestamp: Date.now()
-          });
-        }
-      }
-    }, 1200);
+    // Disabled synthetic random-walk jitter: trades & signals settle strictly on genuine Coinbase WS/REST ticks.
+    if (this.simulationTimer) {
+      clearInterval(this.simulationTimer);
+      this.simulationTimer = null;
+    }
   }
 
   updateLatestCandle(asset, price) {

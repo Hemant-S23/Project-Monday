@@ -5205,16 +5205,16 @@ export class TerminalUI {
       });
 
       const countToday = todayTrades.length;
-      const winsToday = todayTrades.filter(t => t.result === 'WIN' || (Number(t.pnlUSD || 0) > 0)).length;
-      const lossesToday = todayTrades.filter(t => t.result === 'LOSS' || t.result === 'LIQUIDATED' || (Number(t.pnlUSD || 0) < 0)).length;
+      const winsToday = todayTrades.filter(t => Number(t.pnlUSD || 0) > 0 || (Number(t.pnlUSD || 0) === 0 && t.result === 'WIN')).length;
+      const lossesToday = todayTrades.filter(t => t.result === 'LIQUIDATED' || Number(t.pnlUSD || 0) < 0).length;
       const winRateToday = countToday > 0 ? ((winsToday / countToday) * 100).toFixed(1) : '0.0';
 
       const netPnlToday = +todayTrades.reduce((acc, t) => acc + (Number(t.pnlUSD) || 0), 0).toFixed(2);
       const netRToday = +todayTrades.reduce((acc, t) => acc + (Number(t.rMultiple) || 0), 0).toFixed(1);
       const chargesToday = +todayTrades.reduce((acc, t) => {
         const fees = Number(t.totalFeesUSD || t.feesUSD || 0);
-        const brokerage = Number(t.brokerageFeeUSD !== undefined ? t.brokerageFeeUSD : (fees > 0 ? +(fees / 1.18).toFixed(2) : 0));
-        const gst = Number(t.gstUSD !== undefined ? t.gstUSD : (fees > 0 ? +(fees - brokerage).toFixed(2) : 0));
+        const gst = Number(t.gstUSD ?? 0);
+        const brokerage = Number(t.brokerageFeeUSD !== undefined ? t.brokerageFeeUSD : +(fees - gst).toFixed(2));
         return acc + Number(t.totalChargesUSD || fees || +(brokerage + gst).toFixed(2));
       }, 0).toFixed(2);
 
@@ -5301,8 +5301,8 @@ export class TerminalUI {
     feedContainer.innerHTML = filteredTrades.map((trade, idx) => {
       const seqNum = filteredTrades.length - idx;
       const netPnl = Number(trade.pnlUSD || 0);
-      const isNetProfit = netPnl > 0 || trade.result === 'WIN';
-      const isLoss = netPnl < 0 || trade.result === 'LOSS' || trade.result === 'LIQUIDATED';
+      const isNetProfit = netPnl > 0 || (netPnl === 0 && trade.result === 'WIN');
+      const isLoss = !isNetProfit && (netPnl < 0 || trade.result === 'LIQUIDATED' || trade.result === 'LOSS');
       const typeClass = isNetProfit ? 'profit' : isLoss ? 'loss' : 'breakeven';
       const icon = typeClass === 'profit' ? 'ph-arrow-down-left' : typeClass === 'loss' ? 'ph-arrow-up-right' : 'ph-arrows-left-right';
       
@@ -5374,23 +5374,27 @@ export class TerminalUI {
       
       const dirClass = (trade.direction || 'LONG').toLowerCase();
       
-      const entryFee = Number(trade.entryFeeUSD || 0);
-      const exitFee = Number(trade.exitFeeUSD || 0);
-      const brokerage = Number(trade.brokerageFeeUSD || (trade.totalFeesUSD ? +(trade.totalFeesUSD / 1.18).toFixed(2) : 0));
-      const gst = Number(trade.gstUSD || (trade.totalFeesUSD ? +(trade.totalFeesUSD - brokerage).toFixed(2) : 0));
-      const totalCharges = Number(trade.totalChargesUSD || trade.totalFeesUSD || +(brokerage + gst).toFixed(2));
+      const totalFeeRaw = Number(trade.totalChargesUSD || trade.totalFeesUSD || trade.feesUSD || 0);
+      const gst = Number(trade.gstUSD ?? 0);
+      const brokerage = Number(trade.brokerageFeeUSD !== undefined ? trade.brokerageFeeUSD : +(totalFeeRaw - gst).toFixed(2));
+      const totalCharges = totalFeeRaw || +(brokerage + gst).toFixed(2);
+      const entryFee = Number(trade.entryFeeUSD !== undefined ? trade.entryFeeUSD : +(brokerage / 2).toFixed(2));
+      const exitFee = Number(trade.exitFeeUSD !== undefined ? trade.exitFeeUSD : +(brokerage - entryFee).toFixed(2));
       const gross = trade.grossPnlUSD !== undefined ? Number(trade.grossPnlUSD) : +(netPnl + totalCharges).toFixed(2);
       const isGrossProfit = gross > 0;
-      const postBal = trade.postTradeBalance ? Number(trade.postTradeBalance) : null;
+      const postBal = trade.postTradeBalance !== undefined && trade.postTradeBalance !== null ? Number(trade.postTradeBalance) : null;
       
-      const isManual = trade.exitReason === 'MANUAL' || trade.closeReason === 'MANUAL';
-      const isLiquidated = trade.result === 'LIQUIDATED' || trade.exitReason === 'LIQUIDATION' || trade.closeReason === 'LIQUIDATION' || trade.exitReason === 'LIQUIDATED';
-      const isShieldExit = trade.exitReason === 'SHIELD_EMERGENCY' || trade.closeReason === 'SHIELD_EMERGENCY';
-      const isBtcCascade = trade.exitReason === 'BENCHMARK_COLLAPSE' || trade.closeReason === 'BENCHMARK_COLLAPSE';
-      const isStructuralCut = trade.exitReason === 'STRUCTURAL_INVALIDATION' || trade.closeReason === 'STRUCTURAL_INVALIDATION';
-      const isCircuitBreaker = isShieldExit || isBtcCascade || isStructuralCut;
-      const isSL = !isCircuitBreaker && (trade.result === 'LOSS' || trade.exitReason === 'STOP_LOSS' || trade.closeReason === 'STOP_LOSS' || trade.exitReason === 'LOSS' || trade.closeReason === 'LOSS');
-      const isTP = !isCircuitBreaker && (trade.result === 'WIN' || trade.exitReason === 'TAKE_PROFIT' || trade.closeReason === 'TAKE_PROFIT' || trade.exitReason === 'WIN' || trade.closeReason === 'WIN');
+      const exitCode = String(trade.exitReason || trade.closeReason || '').toUpperCase();
+      const isManual = exitCode === 'MANUAL';
+      const isLiquidated = trade.result === 'LIQUIDATED' || exitCode === 'LIQUIDATION' || exitCode === 'LIQUIDATED';
+      const isBreakevenLock = exitCode === 'BREAKEVEN_LOCK' || trade.result === 'BREAKEVEN';
+      const isShieldExit = exitCode === 'SHIELD_EMERGENCY';
+      const isBtcCascade = exitCode === 'BENCHMARK_COLLAPSE';
+      const isStructuralCut = exitCode === 'STRUCTURAL_INVALIDATION';
+      const isGenericCircuit = exitCode === 'CIRCUIT_BREAKER';
+      const isCircuitBreaker = isShieldExit || isBtcCascade || isStructuralCut || isGenericCircuit;
+      const isSL = !isCircuitBreaker && !isBreakevenLock && !isManual && (exitCode === 'STOP_LOSS' || exitCode === 'LOSS' || trade.result === 'LOSS');
+      const isTP = !isCircuitBreaker && !isBreakevenLock && !isManual && (exitCode === 'TAKE_PROFIT' || exitCode === 'WIN' || trade.result === 'WIN');
 
       let reasonLabel;
       let reasonTagClass = isNetProfit ? 'tp' : isLoss ? 'sl' : 'manual';
@@ -5403,6 +5407,12 @@ export class TerminalUI {
       } else if (isStructuralCut) {
         reasonLabel = '📉 Structural Invalidation Cut';
         reasonTagClass = 'shield';
+      } else if (isGenericCircuit) {
+        reasonLabel = '🛡️ Circuit Breaker Exit';
+        reasonTagClass = 'shield';
+      } else if (isBreakevenLock) {
+        reasonLabel = '🛡️ Breakeven Stop Lock';
+        reasonTagClass = 'shield';
       } else if (isManual) {
         reasonLabel = isNetProfit ? '✋ Manual Close (Profit)' : isLoss ? '✋ Manual Close (Loss)' : '✋ Manual Close';
       } else if (isLiquidated) {
@@ -5412,7 +5422,7 @@ export class TerminalUI {
       } else if (isSL) {
         reasonLabel = '🛑 Stop Loss Hit';
       } else {
-        reasonLabel = isNetProfit ? '🎯 Take Profit Hit' : isLoss ? '🛑 Stop Loss Hit' : '✋ Closed';
+        reasonLabel = isNetProfit ? '✅ Profit Secured' : isLoss ? '🛑 Stop Loss Hit' : '✋ Closed';
       }
 
       const formattedAmount = this.formatMoney(netPnl, { signed: true });

@@ -12,6 +12,7 @@
  */
 
 import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
+import { isStablecoinAsset, classifyClosedSignalOutcome } from '../js/engine/signalEngine.js';
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co').trim();
 const SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
@@ -146,6 +147,13 @@ async function main() {
   // 3. Audit OPEN trades for offline TP / SL hits
   const stillOpen = [];
   for (const pos of openTrades) {
+    if (isStablecoinAsset(pos.asset)) {
+      await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.${encodeURIComponent(pos.id)}`, {
+        method: 'DELETE',
+        headers
+      }).catch(() => {});
+      continue;
+    }
     const market = await getLivePriceAnd5MCandles(pos.asset);
     if (!market) {
       stillOpen.push(pos);
@@ -166,8 +174,8 @@ async function main() {
     const posSize = Number(pos.position_size) || computePositionSize(riskUSD, settings.leverage, entry).posSize;
     const initRiskDist = initSl > 0 ? Math.abs(entry - initSl) : 0;
 
-    // Check candles created after position opened + live current price
-    const relevantCandles = market.candles.filter(c => c.time >= openedAt - 300000);
+    // Only inspect 5M candles started strictly AT or AFTER openedAt (never pre-entry phantom wicks)
+    const relevantCandles = market.candles.filter(c => c.time >= openedAt);
     let exitResult = null;
     let exitPrice = null;
     let exitReason = null;
@@ -255,8 +263,9 @@ async function main() {
       let netPnl = +(grossPnl - fees).toFixed(2);
       let clampedGross = grossPnl;
       if (riskUSD > 0 && netPnl < -riskUSD) {
-        clampedGross = -riskUSD;
         netPnl = -riskUSD;
+        // Double-entry invariant: grossPnl - fees === netPnl
+        clampedGross = +(netPnl + fees).toFixed(2);
       }
       const rMultiple = +(netPnl / (riskUSD || 1)).toFixed(2);
       const finalDbResult = (exitResult === 'BREAKEVEN' || (exitReason === 'BREAKEVEN_LOCK'))
@@ -265,6 +274,8 @@ async function main() {
 
       meta.closedAt = now;
       meta.exitReason = exitReason;
+      meta.entryFeeUSD = entryFee;
+      meta.exitFeeUSD = exitFee;
       meta.grossPnLUSD = clampedGross;
       meta.feesUSD = fees;
       meta.totalFeesUSD = fees;
@@ -287,21 +298,31 @@ async function main() {
       console.log(`[Cloud Auto-Pilot] Settled ${pos.asset} ${pos.direction} (${exitReason}) -> ${finalDbResult} $${netPnl} (${rMultiple}R)`);
       closedTrades.unshift({ ...pos, status: 'CLOSED', result: finalDbResult, strategy: JSON.stringify(meta) });
 
-      // Sync linked signal if present
+      // Sync linked signal cleanly using canonical outcome classifier (never mislabel early/BE closes as TP_HIT)
       if (meta.signalId) {
         const sigRows = await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.${encodeURIComponent(meta.signalId)}&select=*`, { headers });
         if (sigRows[0]) {
           let sigMeta = {};
           try { sigMeta = JSON.parse(sigRows[0].strategy || '{}'); } catch (e) {}
+          const outcome = classifyClosedSignalOutcome({
+            exitReason,
+            result: finalDbResult,
+            rMultiple,
+            pnlUSD: netPnl,
+            breakEvenLocked,
+            riskReward: Number(sigRows[0].rr_ratio) || 2.0,
+            tradeId: pos.id
+          });
           sigMeta.closedAt = now;
-          const sigStatus = exitReason === 'BREAKEVEN_LOCK' ? 'SIGNAL_BE_HIT' : (finalDbResult === 'WIN' ? 'SIGNAL_TP_HIT' : 'SIGNAL_SL_HIT');
+          sigMeta.exitReason = exitReason;
+          const dbSigResult = outcome.status === 'TP_HIT' ? 'WIN' : (outcome.status === 'BE_HIT' ? 'BREAKEVEN' : 'LOSS');
           await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.${encodeURIComponent(meta.signalId)}`, {
             method: 'PATCH',
             headers,
             body: JSON.stringify({
-              status: sigStatus,
-              result: finalDbResult,
-              r_multiple: rMultiple,
+              status: `SIGNAL_${outcome.status}`,
+              result: dbSigResult,
+              r_multiple: outcome.realizedR,
               strategy: JSON.stringify(sigMeta)
             })
           });
@@ -336,7 +357,7 @@ async function main() {
 
   for (const sig of activeSignals) {
     if (stillOpen.length >= settings.maxTrades) break;
-    if (!sig.asset || tradedSignalIds.has(sig.id)) continue;
+    if (!sig.asset || isStablecoinAsset(sig.asset) || tradedSignalIds.has(sig.id)) continue;
 
     let sigMeta = {};
     try { sigMeta = JSON.parse(sig.strategy || '{}'); } catch (e) {}
@@ -388,7 +409,8 @@ async function main() {
     const { notional, posSize } = computePositionSize(settings.marginUSD, settings.leverage, entry);
     const rr = remRR;
     const rewardUSD = +(settings.marginUSD * rr).toFixed(2);
-    const estFee = +(notional * 0.0005 * 2).toFixed(2);
+    const entryFeeEst = +(notional * 0.0005).toFixed(2);
+    const estFee = +(entryFeeEst * 2).toFixed(2);
 
     const tradeMeta = {
       strategyName: '20x Isolated HTF-Trend Pullback (24/7 Cloud)',
@@ -398,8 +420,12 @@ async function main() {
       openedAt: now,
       closedAt: null,
       exitReason: null,
+      entryFeeUSD: entryFeeEst,
+      exitFeeUSD: entryFeeEst,
       feesUSD: estFee,
-      totalFeesUSD: estFee
+      totalFeesUSD: estFee,
+      brokerageFeeUSD: estFee,
+      gstUSD: 0
     };
 
     const payload = {

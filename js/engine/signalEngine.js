@@ -194,10 +194,11 @@ export class SignalEngine {
       if (ct.strategy) {
         try { meta = JSON.parse(ct.strategy); } catch (e) {}
       }
-      if (isStablecoinAsset(ct.asset)) {
-        const stableIdx = this.signals.findIndex(s => s.id === ct.id || isStablecoinAsset(s.asset));
-        if (stableIdx >= 0) {
-          this.signals.splice(stableIdx, 1);
+      const isMirrorArtifact = Array.isArray(meta.rationale) && meta.rationale[0] === 'Auto-Pilot Neural Execution';
+      if (isStablecoinAsset(ct.asset) || isMirrorArtifact) {
+        const pruneIdx = this.signals.findIndex(s => s.id === ct.id || isStablecoinAsset(s.asset));
+        if (pruneIdx >= 0) {
+          this.signals.splice(pruneIdx, 1);
           hasChanged = true;
         }
         continue;
@@ -473,7 +474,7 @@ export class SignalEngine {
    * Updates state on each price tick across coins
    */
   onPriceTick(asset, price) {
-    if (!price || isNaN(price)) return;
+    if (!price || isNaN(price) || isStablecoinAsset(asset)) return;
     this.lastScannedPrices.set(asset, Number(price));
 
     const now = Date.now();
@@ -593,13 +594,14 @@ export class SignalEngine {
     const entryPrice = formatLevelPrice(pos.entry, pos.asset);
     const direction = (pos.direction || 'LONG').toUpperCase();
 
-    // 1. Anti-Duplicate Check across ALL statuses (PENDING, ACTIVE, TP_HIT, SL_HIT, EXPIRED)
+    // 1. Link ONLY to existing genuine Alpha Radar signal (never manufacture synthetic cards from arbitrary Auto-Pilot trades)
     let sig = this.signals.find(s => 
+      (pos.signalId && s.id === pos.signalId) ||
       (pos.id && s.tradeId === pos.id) ||
       (s.asset === pos.asset && s.direction === direction && Math.abs(Number(s.entryPrice) - Number(entryPrice)) < 0.001)
     );
     if (sig) {
-      if (sig.status === 'PENDING') {
+      if (sig.status === 'PENDING' || sig.status === 'ACTIVE') {
         sig.status = 'ACTIVE';
         sig.inPortfolio = true;
         sig.tradeId = pos.id;
@@ -609,45 +611,7 @@ export class SignalEngine {
       return sig;
     }
 
-    // Respect Alpha Radar concurrent signal desk cap (unless linked to existing PENDING signal above)
-    const openSignalsCount = this.signals.filter(s => s.status === 'PENDING' || s.status === 'ACTIVE').length;
-    if (openSignalsCount >= MAX_CONCURRENT_SIGNALS) {
-      return null;
-    }
-
-    const stopLossPrice = formatLevelPrice(pos.stopLoss, pos.asset);
-    const takeProfitPrice = formatLevelPrice(pos.target, pos.asset);
-    const rr = Number(pos.rrRatio) || 2.0;
-
-    sig = {
-      id: `SIG-${pos.asset}-${now}`,
-      tradeId: pos.id,
-      asset: pos.asset,
-      direction: direction,
-      orderType: 'MARKET',
-      entryPrice,
-      stopLossPrice,
-      takeProfitPrice,
-      riskReward: +rr.toFixed(2),
-      confluenceScore: pos.confluenceScore || 85,
-      confluenceGrade: pos.confluenceGrade || 'GRADE A',
-      rationale: Array.isArray(pos.conditions) && pos.conditions.length > 0
-        ? pos.conditions.slice(0, 3)
-        : ['Auto-Pilot Neural Execution', 'Institutional Order Flow', 'Asymmetric Risk/Reward Verified'],
-      currencySymbol: '$',
-      issuedAt: now,
-      validityMinutes: 60,
-      expiresAt: now + (60 * 60 * 1000),
-      status: 'ACTIVE',
-      inPortfolio: true,
-      filledAt: now,
-      closedAt: null,
-      realizedR: 0
-    };
-
-    this.signals.unshift(sig);
-    this.saveSignals();
-    return sig;
+    return null;
   }
 
   /**

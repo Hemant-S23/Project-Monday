@@ -1017,6 +1017,10 @@ class App {
       for (const [id, ct] of sortedOpenEntries) {
         if (ct.id && (ct.id.toLowerCase().includes('test') || ct.id.toLowerCase().includes('bat'))) continue;
         if (ct.asset === 'BTC' && Number(ct.entry_price) === 60000) continue;
+        if (isStablecoinAsset(ct.asset)) {
+          overflowOpenIdsToDelete.push(ct.id);
+          continue;
+        }
         if (!ct.asset || seenOpenAssets.has(ct.asset) || newOpenPositions.length >= maxAllowed) {
           overflowOpenIdsToDelete.push(ct.id);
           continue;
@@ -1072,6 +1076,10 @@ class App {
         if (ct.id && (ct.id.toLowerCase().includes('test') || ct.id.toLowerCase().includes('bat'))) continue;
         if (ct.asset === 'BTC' && Number(ct.entry_price) === 60000) continue;
         if (ct.asset === 'ETH' && Number(ct.entry_price) === 3000 && Math.abs(Number(ct.pnl_usd || 0)) < 0.01) continue;
+        if (isStablecoinAsset(ct.asset)) {
+          corruptedIdsToDelete.push(ct.id);
+          continue;
+        }
         if (seenTradeIds.has(ct.id)) continue;
         seenTradeIds.add(ct.id);
 
@@ -1093,7 +1101,7 @@ class App {
         let rMultiple = Number(ct.r_multiple || 0);
         let exitPrice = ct.exit_price ? Number(ct.exit_price) : null;
         let result = ct.result || (pnlUSD >= 0 ? 'WIN' : 'LOSS');
-        let grossPnLUSD = Number(parsedMeta.grossPnLUSD !== undefined ? parsedMeta.grossPnLUSD : (pnlUSD + fee));
+        let grossPnLUSD = +(pnlUSD + fee).toFixed(2);
 
         // Anomaly Guard 1: Extreme feed-spike glitch (loss > 3x locked margin/risk — mathematically impossible)
         if (pnlUSD < -(Math.max(safeRisk, 20) * 3)) {
@@ -1103,9 +1111,7 @@ class App {
         }
 
         // Anomaly Guard 4: Genuine fake seed-price glitch trades (e.g. $1.25 dummy fallback)
-        // Note: Over-loss circuit-breaker trades are NEVER deleted (which would erase real losses and inflate balance);
-        // they fall through to Anomaly Guard 2 to be accurately clamped to isolated margin.
-        const isCircuitExit = ['STRUCTURAL_INVALIDATION', 'SHIELD_EMERGENCY', 'BENCHMARK_COLLAPSE'].includes(parsedMeta.exitReason);
+        const isCircuitExit = ['CIRCUIT_BREAKER', 'STRUCTURAL_INVALIDATION', 'SHIELD_EMERGENCY', 'BENCHMARK_COLLAPSE'].includes(parsedMeta.exitReason);
         if (isCircuitExit && exitPrice !== null) {
           const entryP = Number(ct.entry_price) || 0;
           const dummySeedSet = new Set([1.25, 77800, 2550, 155, 28.5, 12.18, 0.142, 5.15, 2.05, 0.58, 0.355, 595, 4.25, 71.5, 345, 9.85, 7.9, 8.35, 3.65, 158, 0.135, 5.65, 21.4, 5.1, 1.38, 1.62, 0.0000105, 0.0000185, 4.85, 0.24, 0.19, 0.42, 1520, 0.185, 0.46, 42.5]);
@@ -1117,13 +1123,13 @@ class App {
           }
         }
 
-        // Anomaly Guard 2: Over-loss / Double-SL circuit-breaker glitch (loss > 1.15x planned SL + fees)
+        // Anomaly Guard 2: Isolated Margin cap enforcement (loss can never exceed locked margin)
         let wasHealed = false;
         const maxLossFloor = +(safeRisk * 1.15 + fee).toFixed(2);
         if (pnlUSD < -maxLossFloor) {
-          console.warn(`[Cloud Sanitizer] Clamping over-loss trade ${ct.id} (${ct.asset}): pnl=${pnlUSD} -> -${+(safeRisk + fee).toFixed(2)}`);
-          grossPnLUSD = -safeRisk;
-          pnlUSD = -+(safeRisk + fee).toFixed(2);
+          console.warn(`[Cloud Sanitizer] Clamping over-loss trade ${ct.id} (${ct.asset}): pnl=${pnlUSD} -> -${safeRisk}`);
+          pnlUSD = -safeRisk;
+          grossPnLUSD = +(-safeRisk + fee).toFixed(2);
           rMultiple = -1.0;
           result = 'LOSS';
           if (ct.stop_loss && Number(ct.stop_loss) > 0) {
@@ -1131,6 +1137,16 @@ class App {
           }
           wasHealed = true;
         }
+
+        const entryFeeUSD = parsedMeta.entryFeeUSD !== undefined ? Number(parsedMeta.entryFeeUSD) : +(fee / 2).toFixed(2);
+        const exitFeeUSD = parsedMeta.exitFeeUSD !== undefined ? Number(parsedMeta.exitFeeUSD) : +(fee - entryFeeUSD).toFixed(2);
+        const gstUSD = Number(parsedMeta.gstUSD ?? 0);
+        const brokerageFeeUSD = +(fee - gstUSD).toFixed(2);
+        const inferredReason = parsedMeta.exitReason || (
+          result === 'WIN'
+            ? (rMultiple > 0 && rMultiple < 0.75 ? 'CIRCUIT_BREAKER' : 'TAKE_PROFIT')
+            : (result === 'BREAKEVEN' ? 'BREAKEVEN_LOCK' : 'STOP_LOSS')
+        );
 
         const tradeObj = {
           id: ct.id,
@@ -1145,17 +1161,20 @@ class App {
           riskUSD: safeRisk,
           marginUSD: safeRisk,
           rewardUSD: Number(ct.reward_usd || 60),
-          rrRatio: Number(ct.rr_ratio || 3.0),
+          rrRatio: Number(ct.rr_ratio || 2.0),
           status: 'CLOSED',
           result,
           pnlUSD,
           rMultiple,
           exitPrice,
-          exitReason: parsedMeta.exitReason || (result === 'WIN' ? 'TAKE_PROFIT' : 'STOP_LOSS'),
+          exitReason: inferredReason,
+          entryFeeUSD,
+          exitFeeUSD,
           feesUSD: fee,
           totalFeesUSD: fee,
-          brokerageFeeUSD: Number(parsedMeta.brokerageFeeUSD !== undefined ? parsedMeta.brokerageFeeUSD : (fee > 0 ? +(fee / 1.18).toFixed(2) : 0)),
-          gstUSD: Number(parsedMeta.gstUSD !== undefined ? parsedMeta.gstUSD : (fee > 0 ? +(fee - fee / 1.18).toFixed(2) : 0)),
+          totalChargesUSD: fee,
+          brokerageFeeUSD,
+          gstUSD,
           grossPnLUSD,
           grossPnlUSD: grossPnLUSD,
           openedAt: openedAtTime,
@@ -1322,26 +1341,22 @@ class App {
         }
       }
 
-      // 6. Reconcile Active Open Cloud Trades with Alpha Signals Desk
+      // 6. Link Active Open Cloud Trades ONLY to matching Alpha Signals (never synthesize fake signal cards)
       if (this.signalEngine && Array.isArray(cloudTrades)) {
         for (const ct of cloudTrades) {
           if (ct.status === 'OPEN') {
-            if (ct.id && (ct.id.toLowerCase().includes('test') || ct.id.toLowerCase().includes('bat'))) continue;
-            if (ct.asset === 'BTC' && Number(ct.entry_price) === 60000) continue;
-            const alreadyHasSig = this.signalEngine.signals.some(s => s.tradeId === ct.id);
-            if (!alreadyHasSig) {
-              const posFormat = {
-                id: ct.id,
-                asset: ct.asset,
-                direction: ct.direction,
-                entry: Number(ct.entry_price),
-                stopLoss: Number(ct.stop_loss),
-                target: Number(ct.target_price),
-                rrRatio: Number(ct.rr_ratio || 2.0),
-                confluenceScore: 85,
-                market: ct.market || 'Crypto'
-              };
-              this.signalEngine.registerExecutedPosition(posFormat);
+            if (isStablecoinAsset(ct.asset)) continue;
+            let openMeta = {};
+            try { openMeta = typeof ct.strategy === 'string' ? JSON.parse(ct.strategy || '{}') : (ct.strategy || {}); } catch (e) {}
+            if (openMeta.signalId) {
+              const linkedSig = this.signalEngine.signals.find(s => s.id === openMeta.signalId);
+              if (linkedSig && linkedSig.status === 'PENDING') {
+                linkedSig.status = 'ACTIVE';
+                linkedSig.inPortfolio = true;
+                linkedSig.tradeId = ct.id;
+                linkedSig.filledAt = linkedSig.filledAt || Date.now();
+                this.signalEngine.saveSignals();
+              }
             }
           }
         }
@@ -1357,8 +1372,9 @@ class App {
     // Distribute tick to all active multi-chart subwindows
     this.chartManager.onRealtimeTick(data);
 
-    // Feed price tick to Alpha Signal Engine for live limit fills, target hits, & stop losses
-    if (this.signalEngine && data.asset && data.price) {
+    // Feed verified live price ticks to Alpha Signal Engine (never synthetic/simulated feeds)
+    const isGenuineTick = data.source !== 'Simulated' && !this.cryptoAdapter?.isAssetSynthetic?.(data.asset);
+    if (isGenuineTick && this.signalEngine && data.asset && data.price > 0) {
       this.signalEngine.onPriceTick(data.asset, data.price);
     }
 
@@ -1810,15 +1826,15 @@ class App {
         let triggerDetail = '';
 
         // -------------------------------------------------------------
-        // TRIGGER 1: Breaking Shock Catalyst / Event Risk Shield
+        // TRIGGER 1: Breaking Shock Catalyst / Event Risk Shield (never kill profitable positions)
         // -------------------------------------------------------------
         const apSettings = this.getAutoPilotSettings ? this.getAutoPilotSettings() : {};
         const eventRisk = this.newsEngine.getOverallEventRisk(pos.asset, 'Crypto');
-        if (apSettings.eventShieldEnabled !== false && eventRisk && eventRisk.isShieldTriggered && tradeAgeMs >= 30000) {
-          if (currentR < 0.5) {
+        if (apSettings.eventShieldEnabled !== false && eventRisk && eventRisk.isShieldTriggered && tradeAgeMs >= 60000) {
+          if (currentR <= 0) {
             triggerReason = 'SHIELD_EMERGENCY';
             triggerTitle = '🛡️ Shield Circuit Breaker Activated';
-            triggerDetail = `High-impact news shock detected for ${pos.asset}. Cut early at ${currentR.toFixed(2)}R.`;
+            triggerDetail = `Acute market shock detected for ${pos.asset}. Exited before Stop Loss at ${currentR.toFixed(2)}R.`;
           }
         }
 
@@ -2649,7 +2665,7 @@ class App {
     this.ui.updateHeaderAccountHUD(liveMetrics);
     this.updateTradeJournalAndStats();
     this.syncTradeToSupabase(newPos);
-    if (this.signalEngine) {
+    if (this.signalEngine && newPos.signalId) {
       this.signalEngine.registerExecutedPosition(newPos);
     }
     return newPos;
@@ -2768,9 +2784,11 @@ class App {
     const openedAtTime = trade.openedAt ? Number(trade.openedAt) : Date.now();
     const closedAtTime = trade.closedAt ? Number(trade.closedAt) : (trade.status === 'CLOSED' ? Date.now() : null);
     const fees = Number(trade.feesUSD || trade.totalFeesUSD || 0);
-    const brokerage = Number(trade.brokerageFeeUSD !== undefined ? trade.brokerageFeeUSD : (fees > 0 ? +(fees / 1.18).toFixed(2) : 0));
-    const gst = Number(trade.gstUSD !== undefined ? trade.gstUSD : (fees > 0 ? +(fees - brokerage).toFixed(2) : 0));
-    const gross = Number(trade.grossPnLUSD !== undefined ? trade.grossPnLUSD : (trade.pnlUSD ? +(Number(trade.pnlUSD) + fees).toFixed(2) : 0));
+    const entryFeeUSD = Number(trade.entryFeeUSD !== undefined ? trade.entryFeeUSD : +(fees / 2).toFixed(2));
+    const exitFeeUSD = Number(trade.exitFeeUSD !== undefined ? trade.exitFeeUSD : +(fees - entryFeeUSD).toFixed(2));
+    const gst = Number(trade.gstUSD ?? 0);
+    const brokerage = Number(trade.brokerageFeeUSD !== undefined ? trade.brokerageFeeUSD : +(fees - gst).toFixed(2));
+    const gross = Number(trade.grossPnLUSD !== undefined ? trade.grossPnLUSD : (trade.pnlUSD !== undefined ? +(Number(trade.pnlUSD) + fees).toFixed(2) : 0));
 
     const meta = {
       strategyName: trade.strategy || '20x Isolated HTF-Trend Pullback',
@@ -2780,6 +2798,8 @@ class App {
       openedAt: openedAtTime,
       closedAt: closedAtTime,
       exitReason: trade.exitReason || trade.closeReason || (trade.result === 'WIN' ? 'TAKE_PROFIT' : (trade.result === 'LOSS' ? 'STOP_LOSS' : null)),
+      entryFeeUSD,
+      exitFeeUSD,
       feesUSD: fees,
       totalFeesUSD: fees,
       brokerageFeeUSD: brokerage,

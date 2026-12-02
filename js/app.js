@@ -1014,6 +1014,8 @@ class App {
         }
 
         seenOpenAssets.add(ct.asset);
+        let openMeta = {};
+        try { openMeta = typeof ct.strategy === 'string' ? JSON.parse(ct.strategy || '{}') : (ct.strategy || {}); } catch (e) {}
         const entryP = Number(ct.entry_price) || 0;
         const posSz = Number(ct.position_size || 0);
         const notional = +(entryP * posSz).toFixed(2);
@@ -1026,6 +1028,9 @@ class App {
           direction: ct.direction,
           entry: entryP,
           stopLoss: Number(ct.stop_loss),
+          initialStopLoss: Number(openMeta.initialStopLoss || ct.stop_loss),
+          breakEvenLocked: !!openMeta.breakEvenLocked,
+          signalId: openMeta.signalId || null,
           target: Number(ct.target_price),
           positionSize: posSz,
           riskUSD: Number(ct.risk_usd || 20),
@@ -1394,6 +1399,16 @@ class App {
       currentPrices[this.currentAsset] = activeAdapter.getCurrentPrice(this.currentAsset);
 
       const closedTrades = this.paperTrader.updateLivePositions(currentPrices);
+      // Persist any newly activated +1R Breakeven Stop Locks to Cloud immediately
+      this.paperTrader.openPositions.forEach(pos => {
+        if (pos._justLockedBE) {
+          pos._justLockedBE = false;
+          this.syncTradeToSupabase(pos).catch(() => {});
+          if (Date.now() > (this._bootQuietUntil || 0)) {
+            this.ui.showToast('🛡️ Breakeven Locked', `${pos.asset} reached +1R — SL moved to ${this.ui.formatPrice(pos.stopLoss, '$')} (Risk-Free).`, 'info');
+          }
+        }
+      });
       if (closedTrades.length > 0) {
         closedTrades.forEach(({ pos, result, price }) => {
           if (pos && pos.id) {
@@ -1513,6 +1528,26 @@ class App {
     const eventRisk = this.newsEngine.getOverallEventRisk(targetAsset, 'Crypto');
     const settings = this.getAutoPilotSettings();
 
+    // Compute BTC Macro Directional Bias for correlation guard on altcoins
+    let btcMacroDirection = null;
+    let btcMacroStrong = false;
+    if (targetAsset !== 'BTC') {
+      const btcCachedEval = this.strategyEngine?.lastEvaluations?.get('BTC');
+      if (btcCachedEval?.htfTrend) {
+        btcMacroDirection = btcCachedEval.htfTrend.direction;
+        btcMacroStrong = !btcCachedEval.htfTrend.isChop && (btcCachedEval.htfTrend.adx || 0) >= 22;
+      } else {
+        try {
+          const btc1H = await adapter.getHistoricalCandles('BTC', '1H');
+          if (btc1H && btc1H.length >= 20) {
+            const btcHtf = this.strategyEngine.calculateHTFTrend(btc1H);
+            btcMacroDirection = btcHtf.direction;
+            btcMacroStrong = !btcHtf.isChop && (btcHtf.adx || 0) >= 22;
+          }
+        } catch (e) {}
+      }
+    }
+
     // Strategy Evaluation with Multi-Factor Confluence & Event Shield
     const strategyResult = this.strategyEngine.evaluate(
       targetAsset,
@@ -1522,7 +1557,7 @@ class App {
       currentPrice,
       currencySymbol,
       relatedAsset,
-      { sentiment, fundingData, eventRisk, userStandards: settings }
+      { sentiment, fundingData, eventRisk, userStandards: settings, btcMacroDirection, btcMacroStrong }
     );
 
     const isSynthetic = typeof adapter.isAssetSynthetic === 'function' ? adapter.isAssetSynthetic(targetAsset) : false;
@@ -2729,6 +2764,8 @@ class App {
     const meta = {
       strategyName: trade.strategy || '20x Isolated HTF-Trend Pullback',
       signalId: trade.signalId || null,
+      initialStopLoss: trade.initialStopLoss || trade.stopLoss || null,
+      breakEvenLocked: !!trade.breakEvenLocked,
       openedAt: openedAtTime,
       closedAt: closedAtTime,
       exitReason: trade.exitReason || trade.closeReason || (trade.result === 'WIN' ? 'TAKE_PROFIT' : (trade.result === 'LOSS' ? 'STOP_LOSS' : null)),
@@ -2775,6 +2812,7 @@ class App {
       expiresAt: signal.expiresAt || (issuedAtTime + 2700000),
       filledAt: signal.filledAt || null,
       closedAt: signal.closedAt || null,
+      breakEvenLocked: !!signal.breakEvenLocked,
       tradeId: signal.tradeId || null,
       invalidatedReason: signal.invalidatedReason || null
     };
@@ -2793,7 +2831,7 @@ class App {
       reward_usd: 0,
       rr_ratio: signal.riskReward,
       status: 'SIGNAL_' + signal.status,
-      result: signal.status === 'TP_HIT' ? 'WIN' : (signal.status === 'SL_HIT' ? 'LOSS' : null),
+      result: signal.status === 'TP_HIT' ? 'WIN' : (signal.status === 'BE_HIT' ? 'BREAKEVEN' : (signal.status === 'SL_HIT' ? 'LOSS' : null)),
       pnl_usd: 0,
       r_multiple: signal.realizedR || 0,
       exit_price: signal.takeProfitPrice,

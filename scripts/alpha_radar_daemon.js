@@ -6,9 +6,11 @@
  */
 
 import { StrategyEngine } from '../js/engine/strategyEngine.js';
+import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im56dm5qZm9ndnd2Z2pnYnFxc3h5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE2Mjc2NTAsImV4cCI6MjEwNzIwMzY1MH0._1SPrzenFcZOB7pM0FsO0Nc82DUmTJP74LWGZp6b7wU';
+const MAX_CONCURRENT_SIGNALS = 6;
 
 const TARGET_ASSETS = [
   'BTC', 'ETH', 'SOL', 'XRP', 'ADA', 'AVAX', 'NEAR', 'LINK',
@@ -84,7 +86,26 @@ async function runDaemon() {
   console.log(`[Alpha Radar Daemon] Starting autonomous market sweep at ${new Date().toISOString()}...`);
   const strategyEngine = new StrategyEngine();
 
-  // 1. Fetch current active/pending Alpha Signals from Supabase Cloud (portfolio OPEN trades are handled strictly by autopilot_cloud_daemon)
+  // 1. Fetch user standards (minRR, minConfluence, eventShield) & current Alpha Signals from Supabase Cloud
+  let userStandards = { minRR: 2.0, minConfluence: 75, eventShieldEnabled: true };
+  try {
+    const cfgRes = await fetch(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.CONFIG_AUTOPILOT_GUEST&select=strategy`, {
+      headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}` }
+    });
+    if (cfgRes.ok) {
+      const cfgRows = await cfgRes.json();
+      if (Array.isArray(cfgRows) && cfgRows[0]?.strategy) {
+        const parsedCfg = JSON.parse(cfgRows[0].strategy);
+        const ap = parsedCfg.autopilotSettings || {};
+        userStandards = {
+          minRR: Math.max(1.5, Math.min(5.0, Number(ap.minRR) || 2.0)),
+          minConfluence: Math.max(50, Math.min(95, Number(ap.minConfluence) || 75)),
+          eventShieldEnabled: ap.eventShieldEnabled !== false
+        };
+      }
+    }
+  } catch (e) {}
+
   let existingSignals = [];
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/paper_trades?select=*&status=like.SIGNAL_*&order=created_at.desc&limit=120`, {
@@ -100,10 +121,24 @@ async function runDaemon() {
     console.warn('[Alpha Radar Daemon] Could not fetch existing cloud signals:', e.message);
   }
 
-  console.log(`[Alpha Radar Daemon] Loaded ${existingSignals.length} existing signals from cloud.`);
+  console.log(`[Alpha Radar Daemon] Loaded ${existingSignals.length} signals | Standards: MinRR=1:${userStandards.minRR}, MinConf=${userStandards.minConfluence}%`);
 
-  // 2. Fetch Reference Asset (ETH) 5M candles for SMT Divergence
-  const eth5MCandles = await fetchCoinbaseCandles('ETH', 300);
+  // 2. Fetch News Catalyst Feed & Reference BTC/ETH 5M+1H Candles (Macro Shield + SMT)
+  const newsEngine = new NewsContextEngine();
+  await newsEngine.fetchBreakingNewsFeed().catch(() => {});
+
+  const [eth5MCandles, btc1HCandles] = await Promise.all([
+    fetchCoinbaseCandles('ETH', 300),
+    fetchCoinbaseCandles('BTC', 3600)
+  ]);
+
+  let btcMacroDirection = null;
+  let btcMacroStrong = false;
+  if (btc1HCandles && btc1HCandles.length >= 20) {
+    const btcHtf = strategyEngine.calculateHTFTrend(btc1HCandles);
+    btcMacroDirection = btcHtf.direction;
+    btcMacroStrong = !btcHtf.isChop && (btcHtf.adx || 0) >= 22;
+  }
 
   const updatedSignals = [];
   const now = Date.now();
@@ -113,7 +148,7 @@ async function runDaemon() {
     try {
       await new Promise(r => setTimeout(r, 180)); // Polite throttle for Coinbase REST
       const [c1H, c5M] = await Promise.all([
-        fetchCoinbaseCandles(asset, 3600),
+        asset === 'BTC' && btc1HCandles ? Promise.resolve(btc1HCandles) : fetchCoinbaseCandles(asset, 3600),
         fetchCoinbaseCandles(asset, 300)
       ]);
 
@@ -122,8 +157,11 @@ async function runDaemon() {
       }
 
       const currentPrice = c5M[c5M.length - 1].close;
+      const lastTwoCandles = c5M.slice(-2);
+      const candleHigh = Math.max(...lastTwoCandles.map(c => c.high), currentPrice);
+      const candleLow = Math.min(...lastTwoCandles.map(c => c.low), currentPrice);
 
-      // --- Audit Existing Signals for this asset ---
+      // --- Audit Existing Signals for this asset (Using recent 5M high/low wicks + closed candle) ---
       const assetSignals = existingSignals.filter(s => s.asset === asset);
       for (const sig of assetSignals) {
         let meta = {};
@@ -132,121 +170,121 @@ async function runDaemon() {
         }
         const isLong = (sig.direction || 'LONG').toUpperCase() === 'LONG';
         const entryP = Number(sig.entry_price);
-        const slP = Number(sig.stop_loss);
+        let slP = Number(sig.stop_loss);
         const tpP = Number(sig.target_price);
+        const initSl = Number(meta.initialStopLoss || slP);
+        const initRiskDist = Math.abs(entryP - initSl);
 
-        // Check Pending limit order fill
+        // Check Pending limit order fill or expiration
         if (sig.status === 'SIGNAL_PENDING') {
-          const filled = isLong ? (currentPrice <= entryP) : (currentPrice >= entryP);
+          const filled = isLong ? (candleLow <= entryP && candleHigh >= slP) : (candleHigh >= entryP && candleLow <= slP);
           const expired = now >= (meta.expiresAt || (new Date(sig.created_at).getTime() + 2700000));
-          if (filled) {
-            sig.status = 'SIGNAL_ACTIVE';
-            meta.filledAt = now;
-            sig.strategy = JSON.stringify(meta);
-            updatedSignals.push(sig);
-            console.log(`[FILL] ${asset} ${sig.direction} Limit Order filled at ${currentPrice}!`);
-          } else if (expired) {
+          const assetHtf = strategyEngine.calculateHTFTrend(c1H);
+          const expectedHtf = isLong ? 'BULLISH' : 'BEARISH';
+          const trendFlipped = assetHtf.isChop || (assetHtf.direction !== 'UNCLEAR' && assetHtf.direction !== expectedHtf);
+
+          if (expired) {
             sig.status = 'SIGNAL_EXPIRED';
             sig.closed_at = new Date(now).toISOString();
             updatedSignals.push(sig);
+          } else if (trendFlipped) {
+            sig.status = 'SIGNAL_INVALIDATED';
+            meta.invalidatedReason = assetHtf.isChop ? '1H market entered sideways chop.' : `1H trend shifted to ${assetHtf.direction}.`;
+            meta.closedAt = now;
+            sig.closed_at = new Date(now).toISOString();
+            sig.strategy = JSON.stringify(meta);
+            updatedSignals.push(sig);
+          } else if (filled) {
+            sig.status = 'SIGNAL_ACTIVE';
+            meta.filledAt = now;
+            meta.initialStopLoss = initSl;
+            sig.strategy = JSON.stringify(meta);
+            updatedSignals.push(sig);
+            console.log(`[FILL] ${asset} ${sig.direction} Limit Order filled cleanly at ~$${entryP}!`);
           }
         }
-        // Check Active order TP / SL
+        // Check Active order SL / TP / +1.0R Breakeven Lock / 6h Zombie Expiration
         else if (sig.status === 'SIGNAL_ACTIVE') {
-          const tpHit = isLong ? (currentPrice >= tpP) : (currentPrice <= tpP);
-          const slHit = isLong ? (currentPrice <= slP) : (currentPrice >= slP);
+          const filledAtMs = Number(meta.filledAt) || new Date(sig.created_at).getTime();
+          const slHit = isLong ? (candleLow <= slP) : (candleHigh >= slP);
+          const tpHit = isLong ? (candleHigh >= tpP) : (candleLow <= tpP);
 
-          if (tpHit) {
+          if (slHit) {
+            if (meta.breakEvenLocked) {
+              sig.status = 'SIGNAL_BE_HIT';
+              sig.result = 'BREAKEVEN';
+              sig.r_multiple = 0.1;
+              console.log(`[BREAKEVEN SAFE] ${asset} ${sig.direction} closed risk-free (+0.10R).`);
+            } else {
+              sig.status = 'SIGNAL_SL_HIT';
+              sig.result = 'LOSS';
+              sig.r_multiple = -1.0;
+              console.log(`[STOP LOSS] ${asset} ${sig.direction} stopped out (-1.0R).`);
+            }
+            sig.closed_at = new Date(now).toISOString();
+            meta.closedAt = now;
+            sig.strategy = JSON.stringify(meta);
+            updatedSignals.push(sig);
+          } else if (tpHit) {
             sig.status = 'SIGNAL_TP_HIT';
             sig.result = 'WIN';
-            sig.r_multiple = Number(sig.rr_ratio) || 2.5;
+            sig.r_multiple = Number(sig.rr_ratio) || 2.0;
             sig.closed_at = new Date(now).toISOString();
             meta.closedAt = now;
             sig.strategy = JSON.stringify(meta);
             updatedSignals.push(sig);
             console.log(`[TARGET HIT] ${asset} ${sig.direction} hit target (+${sig.r_multiple}R)!`);
-          } else if (slHit) {
-            sig.status = 'SIGNAL_SL_HIT';
-            sig.result = 'LOSS';
-            sig.r_multiple = -1.0;
+          } else if ((now - filledAtMs) > (6 * 60 * 60 * 1000)) {
+            sig.status = 'SIGNAL_EXPIRED';
             sig.closed_at = new Date(now).toISOString();
             meta.closedAt = now;
+            meta.invalidatedReason = '6h structural window elapsed without resolution.';
             sig.strategy = JSON.stringify(meta);
             updatedSignals.push(sig);
-            console.log(`[STOP LOSS] ${asset} ${sig.direction} stopped out (-1.0R).`);
-          }
-        }
-        // Check Active OPEN Paper Trades (24/7 Cloud Sentinel Portfolio Execution)
-        else if (sig.status === 'OPEN') {
-          const tpHit = tpP > 0 ? (isLong ? (currentPrice >= tpP) : (currentPrice <= tpP)) : false;
-          const slHit = slP > 0 ? (isLong ? (currentPrice <= slP) : (currentPrice >= slP)) : false;
-          const posSize = Number(sig.position_size || 0);
-
-          // 🛡️ Early Circuit Breaker Check (Loss > -0.35R with 5M EMA20 breakdown)
-          const priceDelta = isLong ? (currentPrice - entryP) : (entryP - currentPrice);
-          const currentLossUSD = priceDelta * posSize;
-          const posRiskUSD = Number(sig.risk_usd || 20);
-          const currentR = currentLossUSD / posRiskUSD;
-          let structuralCut = false;
-          if (c5M && c5M.length >= 20 && currentR <= -0.35) {
-            const closes = c5M.map(c => c.close);
-            const ema20 = strategyEngine.calculateEMA(closes, 20);
-            const closedCandle = c5M[c5M.length - 2];
-            if (isLong && (closedCandle.close < ema20 || currentPrice < ema20)) {
-              const swingLow3 = Math.min(...c5M.slice(-4, -1).map(c => c.low));
-              if (currentPrice < swingLow3) structuralCut = true;
-            } else if (!isLong && (closedCandle.close > ema20 || currentPrice > ema20)) {
-              const swingHigh3 = Math.max(...c5M.slice(-4, -1).map(c => c.high));
-              if (currentPrice > swingHigh3) structuralCut = true;
+            console.log(`[EXPIRED] ${asset} ${sig.direction} archived after 6h chop.`);
+          } else if (!meta.breakEvenLocked && initRiskDist > 0 && entryP > 0) {
+            const reachedOneR = isLong ? (candleHigh >= entryP + initRiskDist) : (candleLow <= entryP - initRiskDist);
+            if (reachedOneR) {
+              const bePrice = formatLevelPrice(isLong ? (entryP * 1.0012) : (entryP * 0.9988), asset);
+              const tightens = isLong ? (bePrice > slP && bePrice < tpP) : (bePrice < slP && bePrice > tpP);
+              if (tightens) {
+                meta.initialStopLoss = initSl;
+                meta.breakEvenLocked = true;
+                sig.stop_loss = bePrice;
+                sig.strategy = JSON.stringify(meta);
+                updatedSignals.push(sig);
+                console.log(`[BE LOCKED] ${asset} ${sig.direction} reached +1R — SL protected at $${bePrice}.`);
+              }
             }
-          }
-
-          if (tpHit) {
-            sig.status = 'CLOSED';
-            sig.result = 'WIN';
-            sig.exit_price = tpP;
-            const netDelta = isLong ? (tpP - entryP) : (entryP - tpP);
-            sig.pnl_usd = +(netDelta * posSize * 0.999).toFixed(2);
-            sig.r_multiple = +(sig.pnl_usd / posRiskUSD).toFixed(2);
-            sig.closed_at = new Date(now).toISOString();
-            meta.closedAt = now;
-            meta.exitReason = 'TAKE_PROFIT';
-            sig.strategy = JSON.stringify(meta);
-            updatedSignals.push(sig);
-            console.log(`[TARGET HIT - OPEN POSITION] ${asset} ${sig.direction} closed at Target (+$${sig.pnl_usd})!`);
-          } else if (slHit) {
-            sig.status = 'CLOSED';
-            sig.result = 'LOSS';
-            sig.exit_price = slP;
-            const netDelta = isLong ? (slP - entryP) : (entryP - slP);
-            sig.pnl_usd = +(netDelta * posSize * 1.001).toFixed(2);
-            sig.r_multiple = -1.0;
-            sig.closed_at = new Date(now).toISOString();
-            meta.closedAt = now;
-            meta.exitReason = 'STOP_LOSS';
-            sig.strategy = JSON.stringify(meta);
-            updatedSignals.push(sig);
-            console.log(`[STOP LOSS - OPEN POSITION] ${asset} ${sig.direction} stopped out (-1.0R).`);
-          } else if (structuralCut) {
-            sig.status = 'CLOSED';
-            sig.result = 'LOSS';
-            sig.exit_price = currentPrice;
-            sig.pnl_usd = +(currentLossUSD * 1.001).toFixed(2);
-            sig.r_multiple = +currentR.toFixed(2);
-            sig.closed_at = new Date(now).toISOString();
-            meta.closedAt = now;
-            meta.exitReason = 'STRUCTURAL_INVALIDATION';
-            meta.savedRiskR = +(Math.max(0, 1.0 - Math.abs(currentR))).toFixed(2);
-            sig.strategy = JSON.stringify(meta);
-            updatedSignals.push(sig);
-            console.log(`[CIRCUIT BREAKER - OPEN POSITION] ${asset} ${sig.direction} cut early at ${currentR.toFixed(2)}R. Saved ~${meta.savedRiskR}R!`);
           }
         }
       }
 
       // --- Evaluate New Confluence Opportunities ---
+      const liveDeskCount = existingSignals.filter(s => s.status === 'SIGNAL_PENDING' || s.status === 'SIGNAL_ACTIVE').length;
+      if (liveDeskCount >= MAX_CONCURRENT_SIGNALS) {
+        continue;
+      }
       const hasActiveSetup = existingSignals.some(s => s.asset === asset && (s.status === 'SIGNAL_PENDING' || s.status === 'SIGNAL_ACTIVE'));
       if (hasActiveSetup) {
+        continue;
+      }
+
+      // 15-min post-resolution cooldown per asset
+      const recentlyResolved = existingSignals.some(s => {
+        if (s.asset !== asset || !['SIGNAL_SL_HIT', 'SIGNAL_TP_HIT', 'SIGNAL_BE_HIT', 'SIGNAL_INVALIDATED'].includes(s.status)) return false;
+        let m = {};
+        try { m = JSON.parse(s.strategy || '{}'); } catch (e) {}
+        const cAt = Number(m.closedAt) || (s.closed_at ? new Date(s.closed_at).getTime() : 0);
+        return cAt > 0 && (now - cAt) < (15 * 60 * 1000);
+      });
+      if (recentlyResolved) {
+        continue;
+      }
+
+      const eventRisk = newsEngine.getOverallEventRisk(asset, 'Crypto');
+      if (userStandards.eventShieldEnabled && eventRisk && eventRisk.isShieldTriggered) {
+        console.log(`[Alpha Radar Daemon] Shield blocked ${asset}: ${eventRisk.badge}`);
         continue;
       }
 
@@ -257,19 +295,19 @@ async function runDaemon() {
         eth5MCandles || c5M,
         currentPrice,
         '$',
-        'ETH'
+        'ETH',
+        { userStandards, eventRisk, btcMacroDirection, btcMacroStrong }
       );
 
-      // 🔒 STRICT INSTITUTIONAL GATE: Only issue signals for CONFIRMED setups with Grade A (Confluence >= 75%)
-      // Completely blocks premature "DEVELOPING" or unconfirmed wicks
+      // 🔒 STRICT INSTITUTIONAL GATE: Require CONFIRMED state + configured confluence + realistic structural RR
       const isConfirmed = evalResult && evalResult.state === 'CONFIRMED';
-      const hasGradeA = Number(evalResult?.confluenceScore || 0) >= 75;
+      const hasGradeA = Number(evalResult?.confluenceScore || 0) >= userStandards.minConfluence;
       const levels = evalResult?.levels;
       const targetVal = levels ? (levels.takeProfit || levels.target) : null;
-      const hasValidLevels = levels && levels.entry && levels.stopLoss && targetVal;
+      const hasValidLevels = levels && levels.entry && levels.stopLoss && targetVal && !levels.slTooWide && levels.isRealisticTarget !== false;
       const rr = Number(levels?.rrRatio) || 0;
 
-      if (isConfirmed && hasGradeA && hasValidLevels && rr >= 2.0) {
+      if (isConfirmed && hasGradeA && hasValidLevels && rr >= userStandards.minRR) {
         const entryPrice = formatLevelPrice(levels.entry, asset);
         const stopLossPrice = formatLevelPrice(levels.stopLoss, asset);
         const takeProfitPrice = formatLevelPrice(targetVal, asset);

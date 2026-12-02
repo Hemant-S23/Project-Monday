@@ -53,11 +53,11 @@ export class SignalEngine {
       if (issuedTime > 0 && (Date.now() - issuedTime > 24 * 60 * 60 * 1000) && s.status === 'PENDING') {
         return false;
       }
-      // Purge unexecuted expired or invalidated signals
+      // Keep all ACTIVE, PENDING, TP_HIT, BE_HIT, SL_HIT permanently safe
       if (s.status === 'EXPIRED' || s.status === 'INVALIDATED') {
         return false;
       }
-      return true; // Keep all ACTIVE, PENDING, TP_HIT, SL_HIT permanently safe
+      return true;
     });
     this.saveSignals();
   }
@@ -135,7 +135,7 @@ export class SignalEngine {
     const beforeCount = this.signals.length;
     this.signals = this.signals.filter(s => {
       if (s.inPortfolio || (s.tradeId && s.tradeId.startsWith('TRADE-'))) return true;
-      if (s.status === 'TP_HIT' || s.status === 'SL_HIT') return true;
+      if (s.status === 'TP_HIT' || s.status === 'BE_HIT' || s.status === 'SL_HIT') return true;
       const sKey = `${s.asset}_${s.direction}_${formatLevelPrice(s.entryPrice, s.asset)}`;
       return cloudIds.has(s.id) || cloudKeys.has(sKey);
     });
@@ -150,7 +150,7 @@ export class SignalEngine {
         try { meta = JSON.parse(ct.strategy); } catch (e) {}
       }
       const rawStatus = (ct.status || '').replace('SIGNAL_', '').trim();
-      const status = rawStatus || (ct.result === 'WIN' ? 'TP_HIT' : (ct.result === 'LOSS' ? 'SL_HIT' : 'ACTIVE'));
+      const status = rawStatus || (ct.result === 'WIN' ? 'TP_HIT' : (ct.result === 'BREAKEVEN' ? 'BE_HIT' : (ct.result === 'LOSS' ? 'SL_HIT' : 'ACTIVE')));
       const entryP = formatLevelPrice(ct.entry_price, ct.asset);
       const slP = formatLevelPrice(ct.stop_loss, ct.asset);
       const tpP = formatLevelPrice(ct.target_price, ct.asset);
@@ -175,11 +175,14 @@ export class SignalEngine {
 
       if (existingIndex >= 0) {
         const existing = this.signals[existingIndex];
-        // Cloud-First Authority: Always mirror canonical cloud state
-        if (existing.status !== status) {
+        // Cloud-First Authority: Always mirror canonical cloud state & breakeven lock updates
+        const nextRealized = Number(ct.r_multiple) || (status === 'TP_HIT' ? (Number(ct.rr_ratio) || 2.0) : (status === 'BE_HIT' ? 0.1 : (status === 'SL_HIT' ? -1.0 : 0)));
+        if (existing.status !== status || existing.stopLossPrice !== slP || !!existing.breakEvenLocked !== !!meta.breakEvenLocked) {
           existing.status = status;
+          existing.stopLossPrice = slP;
+          existing.breakEvenLocked = !!meta.breakEvenLocked;
           existing.closedAt = ct.closed_at ? new Date(ct.closed_at).getTime() : (meta.closedAt || Date.now());
-          existing.realizedR = Number(ct.r_multiple) || (status === 'TP_HIT' ? (Number(ct.rr_ratio) || 2.0) : (status === 'SL_HIT' ? -1.0 : 0));
+          existing.realizedR = nextRealized;
           hasChanged = true;
         }
       } else {
@@ -203,10 +206,11 @@ export class SignalEngine {
           validityMinutes: meta.validityMinutes || 45,
           expiresAt: meta.expiresAt || (Date.now() + 2700000),
           status: status,
+          breakEvenLocked: !!meta.breakEvenLocked,
           inPortfolio: false,
           filledAt: meta.filledAt || null,
           closedAt: ct.closed_at ? new Date(ct.closed_at).getTime() : meta.closedAt || null,
-          realizedR: Number(ct.r_multiple) || (status === 'TP_HIT' ? (Number(ct.rr_ratio) || 2.0) : (status === 'SL_HIT' ? -1.0 : 0))
+          realizedR: Number(ct.r_multiple) || (status === 'TP_HIT' ? (Number(ct.rr_ratio) || 2.0) : (status === 'BE_HIT' ? 0.1 : (status === 'SL_HIT' ? -1.0 : 0)))
         };
         this.signals.push(newSig);
         hasChanged = true;
@@ -288,6 +292,12 @@ export class SignalEngine {
         this.saveSignals();
       }
       return existingActive;
+    }
+
+    // Strict Desk Quality Cap: Prevent flooding >6 simultaneous correlated PENDING/ACTIVE setups
+    const openSignalsCount = this.signals.filter(s => s.status === 'PENDING' || s.status === 'ACTIVE').length;
+    if (openSignalsCount >= 6) {
+      return null;
     }
 
     // 🔒 STRICT INSTITUTIONAL GATE: Only issue signals for CONFIRMED setups with Grade A (Confluence >= 75%)
@@ -571,9 +581,14 @@ export class SignalEngine {
 
     sig.inPortfolio = false;
     sig.closedAt = now;
-    const isWin = result === 'WIN' || closedPos.result === 'WIN' || closedPos.exitReason === 'TAKE_PROFIT' || closedPos.exitReason === 'Take Profit Hit' || Number(closedPos.pnlUSD || closedPos.realizedPnlUSD || 0) >= 0;
-    
-    if (isWin) {
+    const pnlVal = Number(closedPos.pnlUSD || closedPos.realizedPnlUSD || 0);
+    const isBeLock = closedPos.exitReason === 'BREAKEVEN_LOCK' || (closedPos.breakEvenLocked && pnlVal >= 0 && result !== 'WIN');
+    const isWin = !isBeLock && (result === 'WIN' || closedPos.result === 'WIN' || closedPos.exitReason === 'TAKE_PROFIT' || closedPos.exitReason === 'Take Profit Hit' || pnlVal >= 0);
+
+    if (isBeLock) {
+      sig.status = 'BE_HIT';
+      sig.realizedR = Number(closedPos.rMultiple) > 0 ? Number(closedPos.rMultiple) : 0.1;
+    } else if (isWin) {
       sig.status = 'TP_HIT';
       sig.realizedR = sig.riskReward || 2.0;
     } else {
@@ -673,6 +688,19 @@ export class SignalEngine {
         const startTime = sig.issuedAt || (Date.now() - 86400000);
         const relevantCandles = candles.filter(c => c.time >= (startTime - 60000));
 
+        // 6-hour Zombie Signal Expiration: prevent stuck chop signals from holding forever
+        const activeStart = sig.filledAt || sig.issuedAt || 0;
+        if (sig.status === 'ACTIVE' && !sig.inPortfolio && activeStart > 0 && (now - activeStart) > 6 * 60 * 60 * 1000) {
+          sig.status = 'EXPIRED';
+          sig.closedAt = now;
+          sig.invalidatedReason = '6h structural window elapsed cleanly.';
+          hasChanged = true;
+          resolved.push(sig);
+          return;
+        }
+
+        const initRiskDist = Math.abs(Number(sig.entryPrice || 0) - Number(sig.stopLossPrice || 0));
+
         for (const candle of relevantCandles) {
           // If still PENDING, check if candle touched limit entry
           if (sig.status === 'PENDING') {
@@ -684,15 +712,19 @@ export class SignalEngine {
             }
           }
 
-          // If ACTIVE, check TP and SL
+          // If ACTIVE, check SL, TP, then +1.0R Breakeven Protection
           if (sig.status === 'ACTIVE') {
-            // Check Stop Loss
             if (sig.stopLossPrice) {
               const slHit = isLong ? (candle.low <= sig.stopLossPrice) : (candle.high >= sig.stopLossPrice);
               if (slHit) {
-                sig.status = 'SL_HIT';
+                if (sig.breakEvenLocked) {
+                  sig.status = 'BE_HIT';
+                  sig.realizedR = 0.1;
+                } else {
+                  sig.status = 'SL_HIT';
+                  sig.realizedR = -1.0;
+                }
                 sig.closedAt = candle.time;
-                sig.realizedR = -1.0;
                 sig.inPortfolio = false;
                 hasChanged = true;
                 resolved.push(sig);
@@ -700,7 +732,6 @@ export class SignalEngine {
               }
             }
 
-            // Check Take Profit
             if (sig.takeProfitPrice) {
               const tpHit = isLong ? (candle.high >= sig.takeProfitPrice) : (candle.low <= sig.takeProfitPrice);
               if (tpHit) {
@@ -711,6 +742,21 @@ export class SignalEngine {
                 hasChanged = true;
                 resolved.push(sig);
                 break;
+              }
+            }
+
+            if (!sig.breakEvenLocked && initRiskDist > 0 && sig.entryPrice > 0) {
+              const reachedOneR = isLong
+                ? (candle.high >= sig.entryPrice + initRiskDist)
+                : (candle.low <= sig.entryPrice - initRiskDist);
+              if (reachedOneR) {
+                const beLevel = formatLevelPrice(isLong ? sig.entryPrice * 1.0012 : sig.entryPrice * 0.9988, sig.asset);
+                const tightens = isLong ? (beLevel > sig.stopLossPrice && beLevel < sig.takeProfitPrice) : (beLevel < sig.stopLossPrice && beLevel > sig.takeProfitPrice);
+                if (tightens) {
+                  sig.stopLossPrice = beLevel;
+                  sig.breakEvenLocked = true;
+                  hasChanged = true;
+                }
               }
             }
           }
@@ -767,7 +813,7 @@ export class SignalEngine {
       return visible.filter(s => s.status === 'ACTIVE');
     }
     if (filter === 'COMPLETED') {
-      return visible.filter(s => s.status === 'TP_HIT' || s.status === 'SL_HIT');
+      return visible.filter(s => s.status === 'TP_HIT' || s.status === 'BE_HIT' || s.status === 'SL_HIT');
     }
     if (filter === 'EXPIRED') {
       return visible.filter(s => s.status === 'EXPIRED' || s.status === 'INVALIDATED');

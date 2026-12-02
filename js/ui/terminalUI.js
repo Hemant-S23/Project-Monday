@@ -4291,7 +4291,8 @@ export class TerminalUI {
     const status = sig.status;
 
     if (status === 'ACTIVE') {
-      const riskDist = Math.abs(entry - sl) || (entry * 0.01) || 1;
+      const rawSlDist = Math.abs(entry - sl);
+      const riskDist = (sig.breakEvenLocked || rawSlDist < entry * 0.003) ? (entry * 0.01) : (rawSlDist || (entry * 0.01) || 1);
       const rawR = (isLong ? (p - entry) : (entry - p)) / riskDist;
       const inProfit = rawR >= 0;
       const rFormatted = `${inProfit ? '+' : ''}${rawR.toFixed(2)}R`;
@@ -4315,7 +4316,7 @@ export class TerminalUI {
     return {
       stateClass: 'is-muted',
       priceText,
-      simText: status === 'TP_HIT' ? `Realized +${Math.abs(realized || 2).toFixed(1)}R` : (status === 'SL_HIT' ? 'Stopped -1.0R' : 'Archived')
+      simText: status === 'TP_HIT' ? `Realized +${Math.abs(realized || 2).toFixed(1)}R` : (status === 'BE_HIT' ? `BE Protected +${Math.abs(realized || 0.1).toFixed(1)}R` : (status === 'SL_HIT' ? 'Stopped -1.0R' : 'Archived'))
     };
   }
 
@@ -4428,7 +4429,7 @@ export class TerminalUI {
         pendingCount++;
       } else if (s.status === 'ACTIVE') {
         activeCount++;
-      } else if (s.status === 'TP_HIT' || s.status === 'SL_HIT') {
+      } else if (s.status === 'TP_HIT' || s.status === 'BE_HIT' || s.status === 'SL_HIT') {
         completedCount++;
         const closedTime = Number(s.closedAt || s.issuedAt || 0);
         const inWindow = !is24H || (closedTime > 0 && (now - closedTime <= 24 * 60 * 60 * 1000));
@@ -4436,6 +4437,10 @@ export class TerminalUI {
           if (inWindow) {
             hitCount++;
             cumulativeR += Number(s.realizedR || s.riskReward || 2.0);
+          }
+        } else if (s.status === 'BE_HIT') {
+          if (inWindow) {
+            cumulativeR += Number(s.realizedR || 0.1);
           }
         } else if (s.status === 'SL_HIT') {
           if (inWindow) {
@@ -4480,7 +4485,7 @@ export class TerminalUI {
       if (this.signalsFilter === 'PENDING') return s.status === 'PENDING';
       if (this.signalsFilter === 'ACTIVE') return s.status === 'ACTIVE';
       if (this.signalsFilter === 'TP_HIT') return s.status === 'TP_HIT';
-      if (this.signalsFilter === 'COMPLETED') return s.status === 'TP_HIT' || s.status === 'SL_HIT';
+      if (this.signalsFilter === 'COMPLETED') return s.status === 'TP_HIT' || s.status === 'BE_HIT' || s.status === 'SL_HIT';
       if (this.signalsFilter === 'EXPIRED') return s.status === 'EXPIRED' || s.status === 'INVALIDATED';
       return true;
     });
@@ -4491,7 +4496,7 @@ export class TerminalUI {
 
     // Always sort Active and Pending signals to the top for a crisp, actionable desk
     displayed.sort((a, b) => {
-      const statusOrder = { 'ACTIVE': 3, 'PENDING': 2, 'TP_HIT': 1, 'SL_HIT': 1, 'EXPIRED': 0, 'INVALIDATED': 0 };
+      const statusOrder = { 'ACTIVE': 3, 'PENDING': 2, 'TP_HIT': 1, 'BE_HIT': 1, 'SL_HIT': 1, 'EXPIRED': 0, 'INVALIDATED': 0 };
       const sA = statusOrder[a.status] !== undefined ? statusOrder[a.status] : 1;
       const sB = statusOrder[b.status] !== undefined ? statusOrder[b.status] : 1;
       if (sB !== sA) return sB - sA;
@@ -4540,16 +4545,20 @@ export class TerminalUI {
       if (s.status === 'ACTIVE') {
         statusClass = 'active';
         if (s.inPortfolio) {
-          statusLabel = '🟢 ACTIVE IN-PORTFOLIO';
-          timingPillText = '⚡ Live In Portfolio';
+          statusLabel = s.breakEvenLocked ? '🛡️ PORTFOLIO • BE SAFE' : '🟢 ACTIVE IN-PORTFOLIO';
+          timingPillText = s.breakEvenLocked ? '🛡️ BE Locked' : '⚡ Live In Portfolio';
         } else {
-          statusLabel = '⚡ LIMIT TRIGGERED';
-          timingPillText = 'In Play';
+          statusLabel = s.breakEvenLocked ? '🛡️ LIMIT TRIGGERED • BE SAFE' : '⚡ LIMIT TRIGGERED';
+          timingPillText = s.breakEvenLocked ? '🛡️ Risk-Free' : 'In Play';
         }
       } else if (s.status === 'TP_HIT') {
         statusClass = 'tp';
         statusLabel = `💎 TARGET HIT (+${s.realizedR || s.riskReward}R)`;
         timingPillText = '🎯 Closed Win';
+      } else if (s.status === 'BE_HIT') {
+        statusClass = 'tp';
+        statusLabel = `🛡️ BREAKEVEN SAFE (+${Number(s.realizedR || 0.1).toFixed(2)}R)`;
+        timingPillText = '🛡️ Protected';
       } else if (s.status === 'SL_HIT') {
         statusClass = 'sl';
         statusLabel = `🛑 STOPPED OUT (-1.0R)`;

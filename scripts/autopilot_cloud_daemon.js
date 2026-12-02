@@ -156,11 +156,15 @@ async function main() {
     try { meta = JSON.parse(pos.strategy || '{}'); } catch (e) {}
     const openedAt = Number(meta.openedAt) || new Date(pos.created_at).getTime();
     const isLong = (pos.direction || 'LONG').toUpperCase() === 'LONG';
-    const sl = Number(pos.stop_loss);
+    let sl = Number(pos.stop_loss);
+    const initSl = Number(meta.initialStopLoss || sl);
+    let breakEvenLocked = !!meta.breakEvenLocked;
+    let beUpdated = false;
     const tp = Number(pos.target_price);
     const entry = Number(pos.entry_price);
     const riskUSD = Number(pos.risk_usd) || settings.marginUSD;
     const posSize = Number(pos.position_size) || computePositionSize(riskUSD, settings.leverage, entry).posSize;
+    const initRiskDist = initSl > 0 ? Math.abs(entry - initSl) : 0;
 
     // Check candles created after position opened + live current price
     const relevantCandles = market.candles.filter(c => c.time >= openedAt - 300000);
@@ -172,9 +176,9 @@ async function main() {
       const hitSL = isLong ? (c.low <= sl) : (c.high >= sl);
       const hitTP = isLong ? (c.high >= tp) : (c.low <= tp);
       if (hitSL) {
-        exitResult = 'LOSS';
+        exitResult = breakEvenLocked ? 'BREAKEVEN' : 'LOSS';
         exitPrice = sl;
-        exitReason = 'STOP_LOSS';
+        exitReason = breakEvenLocked ? 'BREAKEVEN_LOCK' : 'STOP_LOSS';
         break;
       }
       if (hitTP) {
@@ -183,18 +187,59 @@ async function main() {
         exitReason = 'TAKE_PROFIT';
         break;
       }
+      if (!breakEvenLocked && initRiskDist > 0 && entry > 0) {
+        const reachedOneR = isLong ? (c.high >= entry + initRiskDist) : (c.low <= entry - initRiskDist);
+        if (reachedOneR) {
+          const beRaw = isLong ? (entry * 1.0012) : (entry * 0.9988);
+          const beLevel = entry >= 1000 ? +beRaw.toFixed(2) : (entry >= 1 ? +beRaw.toFixed(4) : +beRaw.toFixed(6));
+          const tightens = isLong ? (beLevel > sl && beLevel < tp) : (beLevel < sl && beLevel > tp);
+          if (tightens) {
+            meta.initialStopLoss = initSl;
+            meta.breakEvenLocked = true;
+            sl = beLevel;
+            breakEvenLocked = true;
+            beUpdated = true;
+          }
+        }
+      }
     }
 
     if (!exitResult && market.price > 0) {
       if (isLong ? (market.price <= sl) : (market.price >= sl)) {
-        exitResult = 'LOSS';
+        exitResult = breakEvenLocked ? 'BREAKEVEN' : 'LOSS';
         exitPrice = sl;
-        exitReason = 'STOP_LOSS';
+        exitReason = breakEvenLocked ? 'BREAKEVEN_LOCK' : 'STOP_LOSS';
       } else if (isLong ? (market.price >= tp) : (market.price <= tp)) {
         exitResult = 'WIN';
         exitPrice = tp;
         exitReason = 'TAKE_PROFIT';
+      } else if (!breakEvenLocked && initRiskDist > 0 && entry > 0) {
+        const reachedOneR = isLong ? (market.price >= entry + initRiskDist) : (market.price <= entry - initRiskDist);
+        if (reachedOneR) {
+          const beRaw = isLong ? (entry * 1.0012) : (entry * 0.9988);
+          const beLevel = entry >= 1000 ? +beRaw.toFixed(2) : (entry >= 1 ? +beRaw.toFixed(4) : +beRaw.toFixed(6));
+          const tightens = isLong ? (beLevel > sl && beLevel < tp) : (beLevel < sl && beLevel > tp);
+          if (tightens) {
+            meta.initialStopLoss = initSl;
+            meta.breakEvenLocked = true;
+            sl = beLevel;
+            breakEvenLocked = true;
+            beUpdated = true;
+          }
+        }
       }
+    }
+
+    if (!exitResult && beUpdated) {
+      await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.${encodeURIComponent(pos.id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          stop_loss: sl,
+          strategy: JSON.stringify(meta)
+        })
+      });
+      console.log(`[Cloud Auto-Pilot] BE Locked on ${pos.asset} ${pos.direction}: SL moved to $${sl}`);
     }
 
     if (exitResult) {
@@ -214,6 +259,9 @@ async function main() {
         netPnl = -riskUSD;
       }
       const rMultiple = +(netPnl / (riskUSD || 1)).toFixed(2);
+      const finalDbResult = (exitResult === 'BREAKEVEN' || (exitReason === 'BREAKEVEN_LOCK'))
+        ? (netPnl > 0 ? 'WIN' : netPnl < 0 ? 'LOSS' : 'BREAKEVEN')
+        : exitResult;
 
       meta.closedAt = now;
       meta.exitReason = exitReason;
@@ -228,7 +276,7 @@ async function main() {
         headers,
         body: JSON.stringify({
           status: 'CLOSED',
-          result: exitResult,
+          result: finalDbResult,
           exit_price: exitPrice,
           pnl_usd: netPnl,
           r_multiple: rMultiple,
@@ -236,8 +284,8 @@ async function main() {
         })
       });
 
-      console.log(`[Cloud Auto-Pilot] Settled ${pos.asset} ${pos.direction} (${exitReason}) -> ${exitResult} $${netPnl} (${rMultiple}R)`);
-      closedTrades.unshift({ ...pos, status: 'CLOSED', result: exitResult, strategy: JSON.stringify(meta) });
+      console.log(`[Cloud Auto-Pilot] Settled ${pos.asset} ${pos.direction} (${exitReason}) -> ${finalDbResult} $${netPnl} (${rMultiple}R)`);
+      closedTrades.unshift({ ...pos, status: 'CLOSED', result: finalDbResult, strategy: JSON.stringify(meta) });
 
       // Sync linked signal if present
       if (meta.signalId) {
@@ -246,12 +294,13 @@ async function main() {
           let sigMeta = {};
           try { sigMeta = JSON.parse(sigRows[0].strategy || '{}'); } catch (e) {}
           sigMeta.closedAt = now;
+          const sigStatus = exitReason === 'BREAKEVEN_LOCK' ? 'SIGNAL_BE_HIT' : (finalDbResult === 'WIN' ? 'SIGNAL_TP_HIT' : 'SIGNAL_SL_HIT');
           await fetchJson(`${SUPABASE_URL}/rest/v1/paper_trades?id=eq.${encodeURIComponent(meta.signalId)}`, {
             method: 'PATCH',
             headers,
             body: JSON.stringify({
-              status: exitResult === 'WIN' ? 'SIGNAL_TP_HIT' : 'SIGNAL_SL_HIT',
-              result: exitResult,
+              status: sigStatus,
+              result: finalDbResult,
               r_multiple: rMultiple,
               strategy: JSON.stringify(sigMeta)
             })
@@ -291,7 +340,7 @@ async function main() {
 
     let sigMeta = {};
     try { sigMeta = JSON.parse(sig.strategy || '{}'); } catch (e) {}
-    if (sigMeta.tradeId) continue;
+    if (sigMeta.tradeId || sigMeta.breakEvenLocked) continue;
 
     const dir = (sig.direction || 'LONG').toUpperCase();
     const alreadyOpenAsset = stillOpen.some(p => p.asset === sig.asset);
@@ -344,6 +393,8 @@ async function main() {
     const tradeMeta = {
       strategyName: '20x Isolated HTF-Trend Pullback (24/7 Cloud)',
       signalId: sig.id,
+      initialStopLoss: sl,
+      breakEvenLocked: false,
       openedAt: now,
       closedAt: null,
       exitReason: null,

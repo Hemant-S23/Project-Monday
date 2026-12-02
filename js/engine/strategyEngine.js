@@ -32,34 +32,57 @@ export class StrategyEngine {
       return this.createState('NO SETUP', 'Insufficient candle data to form complete strategy assessment.');
     }
 
-    // --- STEP 1: Higher-Timeframe (1H) Direction (Hard HTF Trend Gate) ---
+    // --- STEP 1: Higher-Timeframe (1H) Direction + ADX Chop Gate ---
     const htfTrend = this.calculateHTFTrend(targetCandles1H);
 
     if (htfTrend.direction === 'UNCLEAR') {
-      return this.createState('WAIT', '1H higher timeframe trend is consolidating/unclear. Awaiting directional expansion.', {
+      const waitReason = htfTrend.isChop
+        ? `1H Sideways Chop Detected (ADX: ${htfTrend.adx ?? '--'}, EMA Spread: ${htfTrend.emaSpreadPct}%). Refusing low-edge range setups.`
+        : '1H higher timeframe trend is consolidating/unclear. Awaiting directional expansion.';
+      return this.createState('WAIT', waitReason, {
+        htfTrend,
+        targetAsset
+      });
+    }
+
+    // 🔒 BTC MACRO REGIME ALIGNMENT SHIELD:
+    // Avoid counter-trend altcoin traps when BTC 1H has strong directional momentum
+    const btcMacroDir = externalTelemetry?.btcMacroDirection;
+    const btcMacroStrong = !!externalTelemetry?.btcMacroStrong;
+    if (targetAsset !== 'BTC' && btcMacroStrong && btcMacroDir && btcMacroDir !== 'UNCLEAR' && htfTrend.direction !== btcMacroDir) {
+      return this.createState('WAIT', `BTC Macro Shield: 1H BTC is strongly ${btcMacroDir}. Counter-trend ${htfTrend.direction === 'BULLISH' ? 'LONG' : 'SHORT'} on ${targetAsset} throttled.`, {
         htfTrend,
         targetAsset
       });
     }
 
     // 🔒 HARD HTF TREND GATE — Institutional Directional Lock
-    // If 1H trend is BEARISH, we ONLY look for SHORT setups.
-    // If 1H trend is BULLISH, we ONLY look for LONG setups.
-    // Any signal that contradicts the HTF bias is REJECTED outright.
     const allowedDirection = htfTrend.direction === 'BULLISH' ? 'LONG' : 'SHORT';
-    // (This gate is enforced in the final result: direction is always derived from htfTrend, never overridden)
 
-    // --- STEP 2: Lower-Timeframe (5M) Pullback into key zone ---
-    const ltfStructure = this.calculateLTFStructure(targetCandles5M, htfTrend.direction, currentPrice);
+    // Pre-compute 5M ATR & Whale Volume before LTF + Level synthesis
+    const atr5M = this.calculateATR(targetCandles5M, 14);
+    const volumeFlow = this.calculateVolumetricFlow(targetCandles5M);
 
-    // --- STEP 3: Related-Asset SMT Divergence ---
+    // --- STEP 2: Lower-Timeframe (5M) Pullback into FVG / Order Block / Discount Zone ---
+    const ltfStructure = this.calculateLTFStructure(targetCandles5M, htfTrend.direction, currentPrice, atr5M);
+
+    // --- STEP 3: Closed-Candle Related-Asset SMT Divergence ---
     const smtAnalysis = this.calculateSMTDivergence(targetCandles5M, relatedCandles5M, htfTrend.direction);
 
     // Extract user-configured target RR from telemetry / settings
     let targetRR = externalTelemetry?.userStandards?.minRR || externalTelemetry?.minRR || 2.0;
 
-    // --- STEP 4 & 5: Targets, Stop Loss, and Risk:Reward ---
-    const levels = this.calculateLevelsAndRR(targetCandles5M, htfTrend.direction, currentPrice, targetRR);
+    // --- STEP 4 & 5: Bounded Structural SL & Dynamic 1H Liquidity Pool TP ---
+    const entryAnchor = (ltfStructure.limitEntry && ltfStructure.limitEntry > 0) ? ltfStructure.limitEntry : currentPrice;
+    const levels = this.calculateLevelsAndRR(
+      targetCandles5M,
+      targetCandles1H,
+      htfTrend.direction,
+      entryAnchor,
+      targetRR,
+      htfTrend.adx || 22,
+      volumeFlow.isInstitutional
+    );
 
     // --- STEP 6: Multi-Timeframe RSI Momentum (14-Period Wilder RSI) ---
     const rsi1H = this.calculateRSI(targetCandles1H, 14);
@@ -88,9 +111,7 @@ export class StrategyEngine {
       }
     }
 
-    // --- STEP 7: Whale & Volumetric Inflow Filter (20-VMA) ---
-    const volumeFlow = this.calculateVolumetricFlow(targetCandles5M);
-
+    // --- STEP 7: Whale & Volumetric Inflow Filter (computed above with ATR) ---
     // --- STEP 8: Liquidity & Spread Check ---
     const liquidityCheck = this.checkSpreadAndLiquidity(targetAsset, currentPrice);
 
@@ -99,41 +120,48 @@ export class StrategyEngine {
     let reasoning = [];
     let missingConditions = [];
 
-    // Check 1: HTF Trend
-    reasoning.push(`1H Trend is ${htfTrend.direction} (EMA20: ${formatPriceSmart(htfTrend.emaFast, currencySymbol)}, EMA50: ${formatPriceSmart(htfTrend.emaSlow, currencySymbol)}).`);
+    // Check 1: HTF Trend + ADX
+    const adxTag = htfTrend.adx !== null && htfTrend.adx !== undefined ? `, ADX: ${htfTrend.adx}` : '';
+    reasoning.push(`1H Trend is ${htfTrend.direction} (EMA12: ${formatPriceSmart(htfTrend.emaFast, currencySymbol)}, EMA50: ${formatPriceSmart(htfTrend.ema50 || htfTrend.emaSlow, currencySymbol)}${adxTag}).`);
 
     // Check 2: Pullback
     if (ltfStructure.inPullbackZone) {
       reasoning.push(`5M price pulled back into ${ltfStructure.zoneName} (${formatPriceSmart(ltfStructure.zoneLow, currencySymbol)} - ${formatPriceSmart(ltfStructure.zoneHigh, currencySymbol)}).`);
+    } else if (!ltfStructure.hasRange) {
+      missingConditions.push('5M volatility range is too flat/compressed for clean structure.');
     } else {
       missingConditions.push(`5M price is extended; waiting for pullback into reaction zone (${formatPriceSmart(ltfStructure.zoneLow, currencySymbol)} - ${formatPriceSmart(ltfStructure.zoneHigh, currencySymbol)}).`);
     }
 
     // Check 3: SMT Divergence
     if (smtAnalysis.divergenceDetected) {
-      reasoning.push(`Bullish SMT Divergence detected: ${smtAnalysis.details}.`);
+      reasoning.push(`${htfTrend.direction === 'BULLISH' ? 'Bullish' : 'Bearish'} SMT Divergence detected: ${smtAnalysis.details}.`);
     } else {
       missingConditions.push(`Related asset (${relatedAssetName}) correlation is neutral; no SMT divergence clue yet.`);
     }
 
-    // Check 4: Price Confirmation
+    // Check 4: Closed-Candle Confirmation
     if (ltfStructure.hasConfirmation) {
-      reasoning.push(`Price confirmation achieved via lower-timeframe reversal rejection candle.`);
+      reasoning.push(`Price confirmation achieved via closed 5M reversal displacement candle.`);
     } else {
-      missingConditions.push('Waiting for 5M reversal displacement candle close.');
+      missingConditions.push('Waiting for closed 5M reversal displacement candle.');
     }
 
     // --- DYNAMIC USER STANDARDS (from Auto-Pilot Settings panel) ---
     const standards = externalTelemetry?.userStandards || {};
     const minConfluence = typeof standards.minConfluence === 'number' ? standards.minConfluence : 75;
-    const minRR = typeof standards.minRR === 'number' ? standards.minRR : (Number(targetRR) > 0 ? Number(targetRR) : 2.5);
+    const minRR = typeof standards.minRR === 'number' ? standards.minRR : (Number(targetRR) > 0 ? Number(targetRR) : 2.0);
     const isShieldEnforced = standards.eventShieldEnabled !== false;
 
-    // Check 5: Dynamic Asymmetric Risk / Reward Rule
-    if (levels.rrRatio >= minRR) {
-      reasoning.push(`Asymmetric Risk/Reward verified at 1:${levels.rrRatio.toFixed(2)} (Target: ${formatPriceSmart(levels.target, currencySymbol)}, SL: ${formatPriceSmart(levels.stopLoss, currencySymbol)}).`);
+    // Check 5: Structural SL & Liquidity Target Risk/Reward Gate
+    if (levels.slTooWide) {
+      missingConditions.push('5M Stop Loss distance exceeds max structural threshold (> 2.5%). Skipping extended leg.');
+    } else if (!levels.isRealisticTarget) {
+      missingConditions.push(levels.targetRejectReason || '1H liquidity resistance blocks clean asymmetric R:R ahead of entry.');
+    } else if (levels.rrRatio >= minRR) {
+      reasoning.push(`Structural Liquidity Target verified at 1:${levels.rrRatio.toFixed(2)} (${levels.targetPct}% move • Target: ${formatPriceSmart(levels.target, currencySymbol)}, SL: ${formatPriceSmart(levels.stopLoss, currencySymbol)}).`);
     } else {
-      missingConditions.push(`Nearest target yields RR 1:${levels.rrRatio.toFixed(2)} (Below required 1:${minRR.toFixed(1)} standard minimum).`);
+      missingConditions.push(`Nearest 1H liquidity target yields RR 1:${levels.rrRatio.toFixed(2)} (Below required 1:${minRR.toFixed(1)} minimum).`);
     }
 
     // Check 6: RSI Momentum Alignment
@@ -150,14 +178,14 @@ export class StrategyEngine {
 
     // --- ALGORITHMIC CONFLUENCE SCORE (0 - 100%) ---
     let confluenceScore = 0;
-    if (htfTrend.direction !== 'UNCLEAR') confluenceScore += 20;
-    if (ltfStructure.inPullbackZone) confluenceScore += 20;
+    if (htfTrend.direction !== 'UNCLEAR' && !htfTrend.isChop) confluenceScore += 20;
+    if (ltfStructure.inPullbackZone && ltfStructure.hasRange) confluenceScore += (ltfStructure.hasFvgOrOb ? 20 : 15);
     if (ltfStructure.hasConfirmation) confluenceScore += 20;
-    if (levels.rrRatio >= minRR) confluenceScore += 15;
-    else if (levels.rrRatio >= Math.max(1.5, minRR - 0.5)) confluenceScore += 10;
+    if (!levels.slTooWide && levels.isRealisticTarget && levels.rrRatio >= minRR) confluenceScore += 15;
+    else if (!levels.slTooWide && levels.isRealisticTarget && levels.rrRatio >= Math.max(1.5, minRR - 0.5)) confluenceScore += 8;
     if (rsiAligned) confluenceScore += 10;
     if (volumeFlow.isInstitutional) confluenceScore += 10;
-    if (smtAnalysis.divergenceDetected) confluenceScore += 10;
+    if (smtAnalysis.divergenceDetected) confluenceScore += 5;
     
     // Cap score at 100%
     confluenceScore = Math.min(100, confluenceScore);
@@ -179,13 +207,17 @@ export class StrategyEngine {
       state = 'CANCELLED';
       reasoning.push(`Setup invalidated: 5M structure broke key invalidation level ${formatPriceSmart(ltfStructure.invalidationLevel, currencySymbol)}.`);
     } else if (
+      !htfTrend.isChop &&
+      ltfStructure.hasRange &&
       ltfStructure.inPullbackZone &&
       ltfStructure.hasConfirmation &&
+      !levels.slTooWide &&
+      levels.isRealisticTarget &&
       levels.rrRatio >= minRR &&
       confluenceScore >= minConfluence
     ) {
       state = 'CONFIRMED';
-    } else if (ltfStructure.inPullbackZone) {
+    } else if (ltfStructure.inPullbackZone && ltfStructure.hasRange) {
       state = 'DEVELOPING';
     } else {
       state = 'WAIT';
@@ -264,13 +296,18 @@ export class StrategyEngine {
     if (belowSlowEMA)     confidence -= 1;
     if (below200EMA)      confidence -= 2;
 
-    // 🔒 INSTITUTIONAL MACRO REGIME SHIELD:
-    // If price is solidly above 200 EMA, NEVER commit to BEARISH (macro bull cannot be shorted)
-    // If price is solidly below 200 EMA, NEVER commit to BULLISH (macro bear cannot be bought)
-    if (above200EMA && confidence <= -3) {
-      direction = 'UNCLEAR'; // Treat minor pullback in bull trend as consolidation, not bearish reversal
+    // --- Institutional Chop & Trend Strength Gate (1H ADX + EMA Spread) ---
+    const adx = this.calculateADX(candles, 14);
+    const emaSpreadPct = lastClose > 0 ? +((Math.abs(emaFast - emaSlow) / lastClose) * 100).toFixed(2) : 0;
+    const isChop = (adx !== null && adx < 18) || (emaSpreadPct < 0.25 && (adx === null || adx < 22));
+
+    // 🔒 INSTITUTIONAL MACRO REGIME SHIELD + CHOP BLOCK:
+    if (isChop) {
+      direction = 'UNCLEAR';
+    } else if (above200EMA && confidence <= -3) {
+      direction = 'UNCLEAR';
     } else if (below200EMA && confidence >= 3) {
-      direction = 'UNCLEAR'; // Treat bear rally as consolidation, not bullish breakout
+      direction = 'UNCLEAR';
     } else if (confidence >= 3) {
       direction = 'BULLISH';
     } else if (confidence <= -3) {
@@ -284,95 +321,244 @@ export class StrategyEngine {
       ema50: emaSlow,
       ema200,
       lastClose,
-      confidence
+      confidence,
+      adx,
+      emaSpreadPct,
+      isChop
     };
   }
 
-  calculateLTFStructure(candles, trendDirection, currentPrice) {
-    const slice = candles.slice(-15);
-    const highs = slice.map(c => c.high);
-    const lows = slice.map(c => c.low);
+  /**
+   * Wilder's 14-Period Average Directional Index (ADX)
+   */
+  calculateADX(candles, period = 14) {
+    if (!candles || candles.length < period * 2 + 2) return null;
+    const trList = [];
+    const plusDmList = [];
+    const minusDmList = [];
+
+    for (let i = 1; i < candles.length; i++) {
+      const h = Number(candles[i].high) || 0;
+      const l = Number(candles[i].low) || 0;
+      const prevH = Number(candles[i - 1].high) || 0;
+      const prevL = Number(candles[i - 1].low) || 0;
+      const prevC = Number(candles[i - 1].close) || 0;
+
+      const tr = Math.max(h - l, Math.abs(h - prevC), Math.abs(l - prevC));
+      const upMove = h - prevH;
+      const downMove = prevL - l;
+
+      const plusDm = (upMove > downMove && upMove > 0) ? upMove : 0;
+      const minusDm = (downMove > upMove && downMove > 0) ? downMove : 0;
+
+      trList.push(tr);
+      plusDmList.push(plusDm);
+      minusDmList.push(minusDm);
+    }
+
+    if (trList.length < period * 2) return null;
+
+    let smoothTr = trList.slice(0, period).reduce((a, b) => a + b, 0);
+    let smoothPlus = plusDmList.slice(0, period).reduce((a, b) => a + b, 0);
+    let smoothMinus = minusDmList.slice(0, period).reduce((a, b) => a + b, 0);
+
+    const dxValues = [];
+    for (let i = period; i < trList.length; i++) {
+      smoothTr = smoothTr - (smoothTr / period) + trList[i];
+      smoothPlus = smoothPlus - (smoothPlus / period) + plusDmList[i];
+      smoothMinus = smoothMinus - (smoothMinus / period) + minusDmList[i];
+
+      if (smoothTr > 0) {
+        const plusDi = (smoothPlus / smoothTr) * 100;
+        const minusDi = (smoothMinus / smoothTr) * 100;
+        const diSum = plusDi + minusDi;
+        const dx = diSum > 0 ? (Math.abs(plusDi - minusDi) / diSum) * 100 : 0;
+        dxValues.push(dx);
+      }
+    }
+
+    if (dxValues.length < period) return null;
+    let adx = dxValues.slice(0, period).reduce((a, b) => a + b, 0) / period;
+    for (let i = period; i < dxValues.length; i++) {
+      adx = ((adx * (period - 1)) + dxValues[i]) / period;
+    }
+    return +adx.toFixed(1);
+  }
+
+  calculateLTFStructure(candles, trendDirection, currentPrice, atr5m = 0) {
+    const slice = candles.slice(-24);
+    const highs = slice.map(c => Number(c.high) || 0);
+    const lows = slice.map(c => Number(c.low) || 0);
     const lowest = Math.min(...lows);
     const highest = Math.max(...highs);
     const range = highest - lowest;
 
+    // Reject ultra-flat 5M dead zones (need genuine swing structure)
+    const minStructRange = Math.max(atr5m * 1.6, currentPrice * 0.004);
+    const hasRange = range >= minStructRange && lowest > 0;
+
+    // Closed candle confirmation strictly uses last COMPLETED 5M candle (slice.length - 2), NEVER forming candle
+    const closedLast = slice.length >= 3 ? slice[slice.length - 2] : slice[slice.length - 1];
+    const closedPrev = slice.length >= 4 ? slice[slice.length - 3] : slice[0];
+
     if (trendDirection === 'BULLISH') {
-      // Bullish setup: Looking for discount pullback (38.2% - 61.8% of recent leg)
-      const zoneHigh = highest - (range * 0.382);
-      const zoneLow = highest - (range * 0.65);
-      const inPullbackZone = currentPrice <= zoneHigh && currentPrice >= (zoneLow - range * 0.05);
+      let zoneHigh = highest - (range * 0.35);
+      let zoneLow = highest - (range * 0.65);
+      let hasFvgOrOb = false;
+
+      // Scan for real Bullish Fair Value Gap (c2.low > c0.high) or Bullish Order Block in discount half
+      const midPrice = lowest + (range * 0.52);
+      for (let i = Math.max(0, slice.length - 16); i < slice.length - 3; i++) {
+        const c0 = slice[i];
+        const c2 = slice[i + 2];
+        if (c2 && c0 && c2.low > c0.high && c2.low <= midPrice) {
+          zoneLow = c0.high;
+          zoneHigh = c2.low;
+          hasFvgOrOb = true;
+        }
+      }
+      if (!hasFvgOrOb) {
+        for (let i = slice.length - 3; i >= Math.max(0, slice.length - 16); i--) {
+          const c = slice[i];
+          const nxt = slice[i + 1];
+          if (c && nxt && c.close < c.open && nxt.close > nxt.open && (nxt.close - nxt.open) >= Math.max(atr5m * 0.9, range * 0.14) && c.high <= midPrice) {
+            zoneLow = c.low;
+            zoneHigh = Math.max(c.open, c.high);
+            hasFvgOrOb = true;
+            break;
+          }
+        }
+      }
+
+      const inPullbackZone = hasRange && currentPrice <= (zoneHigh + range * 0.08) && currentPrice >= (zoneLow - range * 0.05);
       const isInvalidated = currentPrice < (lowest - range * 0.05);
 
-      // Confirmation candle: last candle closed green above previous candle high or bullish wick
-      const last = slice[slice.length - 1];
-      const prev = slice[slice.length - 2];
-      const hasConfirmation = last && prev && (last.close > last.open) && (last.close > prev.close || (last.high - last.close) < (last.close - last.low));
+      const cRange = closedLast ? Math.max(0.00000001, closedLast.high - closedLast.low) : 1;
+      const lowerWick = closedLast ? (Math.min(closedLast.open, closedLast.close) - closedLast.low) : 0;
+      const body = closedLast ? (closedLast.close - closedLast.open) : 0;
+      const hasConfirmation = !!(
+        hasRange &&
+        closedLast &&
+        closedPrev &&
+        body > 0 &&
+        (body >= atr5m * 0.22 || lowerWick >= cRange * 0.35) &&
+        closedLast.close >= closedPrev.close &&
+        currentPrice >= closedLast.low
+      );
+
+      // Discounted Limit Entry: rest inside upper pullback zone / confirmation retest (~0.12% - 0.30% below live market when extended)
+      const pullbackTarget = Math.min(zoneHigh, zoneLow + (zoneHigh - zoneLow) * 0.72);
+      const slightDiscount = currentPrice * 0.9982;
+      const limitEntry = currentPrice <= zoneHigh ? Math.min(currentPrice, Math.max(zoneLow * 1.001, slightDiscount)) : Math.max(zoneLow * 1.001, Math.min(slightDiscount, pullbackTarget));
 
       return {
-        zoneName: 'Discount Liquidity / Order Block Zone',
+        zoneName: hasFvgOrOb ? 'Discount FVG / Order Block Zone' : 'Discount Fib Retracement Zone',
         zoneHigh,
         zoneLow,
+        hasFvgOrOb,
+        hasRange,
         inPullbackZone,
         hasConfirmation,
         isInvalidated,
+        limitEntry,
         invalidationLevel: lowest
       };
     } else {
-      // Bearish setup: Premium pullback
-      const zoneLow = lowest + (range * 0.382);
-      const zoneHigh = lowest + (range * 0.65);
-      const inPullbackZone = currentPrice >= zoneLow && currentPrice <= (zoneHigh + range * 0.05);
+      let zoneLow = lowest + (range * 0.35);
+      let zoneHigh = lowest + (range * 0.65);
+      let hasFvgOrOb = false;
+
+      // Scan for real Bearish Fair Value Gap (c2.high < c0.low) or Bearish Order Block in premium half
+      const midPrice = highest - (range * 0.52);
+      for (let i = Math.max(0, slice.length - 16); i < slice.length - 3; i++) {
+        const c0 = slice[i];
+        const c2 = slice[i + 2];
+        if (c2 && c0 && c2.high < c0.low && c2.high >= midPrice) {
+          zoneLow = c2.high;
+          zoneHigh = c0.low;
+          hasFvgOrOb = true;
+        }
+      }
+      if (!hasFvgOrOb) {
+        for (let i = slice.length - 3; i >= Math.max(0, slice.length - 16); i--) {
+          const c = slice[i];
+          const nxt = slice[i + 1];
+          if (c && nxt && c.close > c.open && nxt.close < nxt.open && (nxt.open - nxt.close) >= Math.max(atr5m * 0.9, range * 0.14) && c.low >= midPrice) {
+            zoneLow = Math.min(c.open, c.low);
+            zoneHigh = c.high;
+            hasFvgOrOb = true;
+            break;
+          }
+        }
+      }
+
+      const inPullbackZone = hasRange && currentPrice >= (zoneLow - range * 0.08) && currentPrice <= (zoneHigh + range * 0.05);
       const isInvalidated = currentPrice > (highest + range * 0.05);
 
-      const last = slice[slice.length - 1];
-      const prev = slice[slice.length - 2];
-      const hasConfirmation = last && prev && (last.close < last.open) && (last.close < prev.close || (last.close - last.low) < (last.high - last.close));
+      const cRange = closedLast ? Math.max(0.00000001, closedLast.high - closedLast.low) : 1;
+      const upperWick = closedLast ? (closedLast.high - Math.max(closedLast.open, closedLast.close)) : 0;
+      const body = closedLast ? (closedLast.open - closedLast.close) : 0;
+      const hasConfirmation = !!(
+        hasRange &&
+        closedLast &&
+        closedPrev &&
+        body > 0 &&
+        (body >= atr5m * 0.22 || upperWick >= cRange * 0.35) &&
+        closedLast.close <= closedPrev.close &&
+        currentPrice <= closedLast.high
+      );
+
+      const pullbackTarget = Math.max(zoneLow, zoneHigh - (zoneHigh - zoneLow) * 0.72);
+      const slightPremium = currentPrice * 1.0018;
+      const limitEntry = currentPrice >= zoneLow ? Math.max(currentPrice, Math.min(zoneHigh * 0.999, slightPremium)) : Math.min(zoneHigh * 0.999, Math.max(slightPremium, pullbackTarget));
 
       return {
-        zoneName: 'Premium Supply / FVG Rejection Zone',
+        zoneName: hasFvgOrOb ? 'Premium Supply / Bearish FVG Zone' : 'Premium Fib Retracement Zone',
         zoneHigh,
         zoneLow,
+        hasFvgOrOb,
+        hasRange,
         inPullbackZone,
         hasConfirmation,
         isInvalidated,
+        limitEntry,
         invalidationLevel: highest
       };
     }
   }
 
   calculateSMTDivergence(targetCandles, relatedCandles, trendDirection) {
-    if (!relatedCandles || relatedCandles.length < 5) {
+    if (!relatedCandles || relatedCandles.length < 7 || !targetCandles || targetCandles.length < 7) {
       return { divergenceDetected: false, details: 'Related asset feed waiting' };
     }
 
-    const tSlice = targetCandles.slice(-6);
-    const rSlice = relatedCandles.slice(-6);
+    // Use closed candles (-7 to -1) so live forming wicks never trigger false SMT
+    const tSlice = targetCandles.slice(-7, -1);
+    const rSlice = relatedCandles.slice(-7, -1);
 
     const tLows = tSlice.map(c => c.low);
     const rLows = rSlice.map(c => c.low);
 
     if (trendDirection === 'BULLISH') {
-      // Target made lower low, but ETH made higher low (Bullish SMT)
-      const targetLowerLow = tLows[tLows.length - 1] <= Math.min(...tLows.slice(0, -1));
+      const targetLowerLow = tLows[tLows.length - 1] < Math.min(...tLows.slice(0, -1));
       const relatedHigherLow = rLows[rLows.length - 1] > Math.min(...rLows.slice(0, -1));
 
       if (targetLowerLow && relatedHigherLow) {
         return {
           divergenceDetected: true,
-          details: 'Target swept lower low while ETH maintained a higher swing low (Smart Money Accumulation)'
+          details: 'Target swept lower low while correlated pair held higher low (Smart Money Accumulation)'
         };
       }
     } else {
-      // Bearish SMT
       const tHighs = tSlice.map(c => c.high);
       const rHighs = rSlice.map(c => c.high);
-      const targetHigherHigh = tHighs[tHighs.length - 1] >= Math.max(...tHighs.slice(0, -1));
+      const targetHigherHigh = tHighs[tHighs.length - 1] > Math.max(...tHighs.slice(0, -1));
       const relatedLowerHigh = rHighs[rHighs.length - 1] < Math.max(...rHighs.slice(0, -1));
 
       if (targetHigherHigh && relatedLowerHigh) {
         return {
           divergenceDetected: true,
-          details: 'Target swept higher high while ETH formed lower high (Smart Money Distribution)'
+          details: 'Target swept higher high while correlated pair formed lower high (Smart Money Distribution)'
         };
       }
     }
@@ -405,53 +591,120 @@ export class StrategyEngine {
     return atr;
   }
 
-  calculateLevelsAndRR(candles, trendDirection, currentPrice, targetRR = 2.5) {
-    const slice = candles.slice(-20);
-    const highs = slice.map(c => c.high);
-    const lows = slice.map(c => c.low);
-
-    let stopLoss = 0;
-    let target = 0;
-
-    // 🔒 INSTITUTIONAL ATR VOLATILITY BREATHING ROOM:
-    // Minimum 1.5x ATR14 or 1.8% floor to absorb 5M/15M market noise wicks
-    const atr14 = this.calculateATR(candles, 14);
-    const dynamicBuffer = Math.max(atr14 * 1.5, currentPrice * 0.018);
-    const maxSlBuffer = currentPrice * 0.08; // 8% hard boundary cap
-
-    // Use precisely user-configured R:R ratio (defaults to 2.5 if unprovided)
-    const rrMult = Number(targetRR) > 0 ? Number(targetRR) : 2.5;
-
-    if (trendDirection === 'BULLISH') {
-      const swingLow = Math.min(...lows);
-      const structuralSl = swingLow * 0.997;
-      const atrSl = currentPrice - dynamicBuffer;
-      // Ensure Stop Loss is beyond swing low AND gives full ATR breathing space
-      stopLoss = Math.max(currentPrice - maxSlBuffer, Math.min(structuralSl, atrSl));
-      const risk = currentPrice - stopLoss;
-      target = currentPrice + (risk * rrMult);
-    } else {
-      const swingHigh = Math.max(...highs);
-      const structuralSl = swingHigh * 1.003;
-      const atrSl = currentPrice + dynamicBuffer;
-      // Ensure Stop Loss is beyond swing high AND gives full ATR breathing space
-      stopLoss = Math.min(currentPrice + maxSlBuffer, Math.max(structuralSl, atrSl));
-      const risk = stopLoss - currentPrice;
-      target = Math.max(currentPrice * 0.10, currentPrice - (risk * rrMult));
+  /**
+   * True Structural SL & Dynamic 1H Liquidity Pool Target
+   * - No blind 1.8% SL floor: derives true 5M structural invalidation bounded cleanly (0.45% - 2.5%)
+   * - No blind fixed multiplier TP: targets actual 1H swing liquidity pools ahead of entry,
+   *   naturally flexing from realistic 1.2%-2.2% moves up to 5%+ on high-ADX/whale expansions.
+   */
+  calculateLevelsAndRR(candles5M, candles1H, trendDirection, entryPrice, targetRR = 2.0, adx = 22, isWhaleVolume = false) {
+    // Backwards-compatible signature guard
+    if (typeof candles1H === 'string') {
+      isWhaleVolume = false;
+      adx = 22;
+      targetRR = typeof entryPrice === 'number' ? entryPrice : 2.0;
+      entryPrice = trendDirection;
+      trendDirection = candles1H;
+      candles1H = [];
     }
 
-    const risk = Math.abs(currentPrice - stopLoss);
-    const reward = Math.abs(target - currentPrice);
-    const rrRatio = risk > 0 ? (reward / risk) : 0;
+    const slice5M = candles5M.slice(-20);
+    const atr5m = this.calculateATR(candles5M, 14) || (entryPrice * 0.004);
+    const atr1h = (candles1H && candles1H.length >= 6) ? this.calculateATR(candles1H, 14) : (atr5m * 2.5);
+    const rrMult = Number(targetRR) > 0 ? Number(targetRR) : 2.0;
+
+    // 1. Structural Stop Loss (5M Swing Invalidation + proportional ATR wick cushion)
+    const swingLow5m = Math.min(...slice5M.map(c => Number(c.low) || entryPrice));
+    const swingHigh5m = Math.max(...slice5M.map(c => Number(c.high) || entryPrice));
+    const wickPad = Math.max(atr5m * 0.4, entryPrice * 0.0015);
+
+    const rawSl = trendDirection === 'BULLISH' ? (swingLow5m - wickPad) : (swingHigh5m + wickPad);
+    const rawRisk = Math.abs(entryPrice - rawSl);
+
+    const minRisk = Math.max(atr5m * 1.1, entryPrice * 0.0045); // Minimum 0.45% so spread/wicks never shake out
+    const maxRisk = Math.min(entryPrice * 0.025, Math.max(atr1h * 1.4, entryPrice * 0.016)); // Cap 1.6% - 2.5%
+
+    const slTooWide = rawRisk > (maxRisk * 1.45);
+    const riskDist = Math.min(maxRisk, Math.max(minRisk, rawRisk));
+    const stopLoss = trendDirection === 'BULLISH' ? (entryPrice - riskDist) : (entryPrice + riskDist);
+
+    // 2. Dynamic 1H Liquidity Pools & Realistic Target Feasibility
+    const minWantedReward = riskDist * rrMult;
+    const isStrongMomentum = (adx !== null && adx >= 26) || isWhaleVolume;
+    const maxAtrReach = atr1h * (isStrongMomentum ? 7.8 : 5.4);
+    const maxReachDist = Math.max(maxAtrReach, entryPrice * (isStrongMomentum ? 0.055 : 0.032));
+
+    const h1Slice = (candles1H && candles1H.length >= 8) ? candles1H.slice(-48) : [];
+    const swingPools = [];
+    for (let i = 2; i < h1Slice.length - 2; i++) {
+      const c = h1Slice[i];
+      if (trendDirection === 'BULLISH') {
+        if (c.high >= h1Slice[i - 1].high && c.high >= h1Slice[i + 1].high && c.high >= h1Slice[i - 2].high && c.high >= h1Slice[i + 2].high) {
+          if (c.high > entryPrice) swingPools.push(Number(c.high));
+        }
+      } else {
+        if (c.low <= h1Slice[i - 1].low && c.low <= h1Slice[i + 1].low && c.low <= h1Slice[i - 2].low && c.low <= h1Slice[i + 2].low) {
+          if (c.low < entryPrice) swingPools.push(Number(c.low));
+        }
+      }
+    }
+    if (h1Slice.length > 0) {
+      if (trendDirection === 'BULLISH') {
+        const max48h = Math.max(...h1Slice.map(c => Number(c.high) || 0));
+        if (max48h > entryPrice) swingPools.push(max48h);
+      } else {
+        const min48h = Math.min(...h1Slice.map(c => Number(c.low) || entryPrice));
+        if (min48h < entryPrice) swingPools.push(min48h);
+      }
+    }
+
+    const uniqueDists = [...new Set(swingPools.map(p => Math.abs(p - entryPrice)).filter(d => d > 0))].sort((a, b) => a - b);
+    const blockingWalls = uniqueDists.filter(d => d >= (riskDist * 0.75) && d < (minWantedReward * 0.92));
+    const reachablePools = uniqueDists.filter(d => d >= minWantedReward && d <= maxReachDist);
+
+    let chosenDist = minWantedReward;
+    let isRealisticTarget = true;
+    let targetRejectReason = null;
+
+    if (minWantedReward > maxReachDist) {
+      isRealisticTarget = false;
+      targetRejectReason = `Required 1:${rrMult.toFixed(1)} target (${((minWantedReward / entryPrice) * 100).toFixed(2)}%) exceeds current 1H volatility reach.`;
+    } else if (reachablePools.length > 0) {
+      // On strong momentum (ADX >= 26 or whale absorption), reach toward the cleaner expanded liquidity pool (supports 4-6%+ moves!)
+      const expandedCap = riskDist * Math.max(4.0, rrMult + 1.8);
+      const expansionPools = isStrongMomentum ? reachablePools.filter(d => d <= expandedCap) : [];
+      const selectedPool = expansionPools.length > 0
+        ? expansionPools[expansionPools.length - 1]
+        : reachablePools[0];
+      // Tuck TP 0.4% of distance inside exact swing wick so front-run limit fill hits cleanly
+      chosenDist = Math.max(minWantedReward, selectedPool * 0.996);
+    } else if (blockingWalls.length > 0 && !isStrongMomentum) {
+      isRealisticTarget = false;
+      targetRejectReason = `Major 1H structural liquidity wall sits at 1:${(blockingWalls[0] / riskDist).toFixed(2)} RR before 1:${rrMult.toFixed(1)} target.`;
+    }
+
+    const target = trendDirection === 'BULLISH'
+      ? (entryPrice + chosenDist)
+      : Math.max(entryPrice * 0.10, entryPrice - chosenDist);
+
+    const rrRatio = riskDist > 0 ? +(chosenDist / riskDist).toFixed(2) : 0;
+    const targetPct = entryPrice > 0 ? +((chosenDist / entryPrice) * 100).toFixed(2) : 0;
+    const slPct = entryPrice > 0 ? +((riskDist / entryPrice) * 100).toFixed(2) : 0;
 
     return {
-      entry: currentPrice,
+      entry: entryPrice,
       stopLoss,
       target,
-      atr: atr14,
-      riskDistance: risk,
-      rewardDistance: reward,
-      rrRatio: +rrRatio.toFixed(1)
+      atr: atr5m,
+      atr1h,
+      riskDistance: riskDist,
+      rewardDistance: chosenDist,
+      rrRatio,
+      targetPct,
+      slPct,
+      slTooWide,
+      isRealisticTarget,
+      targetRejectReason
     };
   }
 

@@ -147,6 +147,8 @@ export class PaperTrader {
       direction: (direction || 'LONG').toUpperCase(),
       entry: Number(entry),
       stopLoss: Number(stopLoss),
+      initialStopLoss: Number(stopLoss),
+      breakEvenLocked: false,
       target: Number(target),
       positionSize: posSize,
       leverage: lev,
@@ -214,6 +216,29 @@ export class PaperTrader {
       pos.feesUSD = totalEstimatedCharges;
       pos.unrealizedR = Number(pos.riskUSD) > 0 ? +(grossPnl / pos.riskUSD).toFixed(2) : 0;
       pos.roePercent = Number(pos.marginUSD) > 0 ? +((grossPnl / pos.marginUSD) * 100).toFixed(1) : 0;
+
+      // 0. Institutional +1.0 Structural R Breakeven Stop Lock (covers 0.12% fees so winners never turn into -1R losses)
+      const initSl = Number(pos.initialStopLoss || pos.stopLoss || 0);
+      const initRiskDist = initSl > 0 ? Math.abs(pos.entry - initSl) : 0;
+      if (!pos.breakEvenLocked && initRiskDist > 0 && pos.entry > 0) {
+        const reachedOneR = isLong
+          ? (livePrice >= pos.entry + initRiskDist)
+          : (livePrice <= pos.entry - initRiskDist);
+        if (reachedOneR) {
+          const beRaw = isLong ? (pos.entry * 1.0012) : (pos.entry * 0.9988);
+          const decimals = pos.entry >= 1000 ? 2 : (pos.entry >= 1 ? 4 : (pos.entry >= 0.01 ? 6 : 8));
+          const beLevel = +beRaw.toFixed(decimals);
+          const tightensSL = pos.target
+            ? (isLong ? (beLevel > pos.stopLoss && beLevel < pos.target) : (beLevel < pos.stopLoss && beLevel > pos.target))
+            : (isLong ? beLevel > pos.stopLoss : beLevel < pos.stopLoss);
+          if (tightensSL) {
+            pos.initialStopLoss = initSl;
+            pos.stopLoss = beLevel;
+            pos.breakEvenLocked = true;
+            pos._justLockedBE = true;
+          }
+        }
+      }
 
       // 1. Check Stop Loss FIRST (Protective stop order sitting on book triggers before liquidation)
       let hitStop = pos.stopLoss ? (isLong ? (livePrice <= pos.stopLoss) : (livePrice >= pos.stopLoss)) : false;
@@ -361,7 +386,10 @@ export class PaperTrader {
 
       const risk = Number(pos.riskUSD) || 0;
       rMultiple = risk > 0 ? +(pnlUSD / risk).toFixed(2) : 0;
-      if (baseResult === 'MANUAL' || baseResult === 'CIRCUIT_BREAKER') {
+      if (baseResult === 'MANUAL' || baseResult === 'CIRCUIT_BREAKER' || (baseResult === 'LOSS' && pnlUSD >= 0)) {
+        if (baseResult === 'LOSS' && pnlUSD >= 0) {
+          canonicalReason = 'BREAKEVEN_LOCK';
+        }
         result = pnlUSD > 0 ? 'WIN' : pnlUSD < 0 ? 'LOSS' : 'BREAKEVEN';
       }
     }
@@ -506,6 +534,8 @@ export class PaperTrader {
         if (candles && candles.length > 0) {
           // Check candles that closed during or after trade opened
           const relevantCandles = candles.filter(c => c.time >= (openedTime - 60000));
+          const initSl = Number(pos.initialStopLoss || pos.stopLoss || 0);
+          const initRiskDist = initSl > 0 ? Math.abs(pos.entry - initSl) : 0;
 
           for (const candle of relevantCandles) {
             // 1. Check Stop Loss FIRST (Protective stop order sitting on book triggers before liquidation)
@@ -527,6 +557,26 @@ export class PaperTrader {
                 hitPrice = pos.target;
                 hitTime = candle.time;
                 break;
+              }
+            }
+
+            // 3. After candle survives without SL, promote SL to +0.12% Breakeven if +1.0R structural reached
+            if (!pos.breakEvenLocked && initRiskDist > 0 && pos.entry > 0) {
+              const reachedOneR = isLong
+                ? (candle.high >= pos.entry + initRiskDist)
+                : (candle.low <= pos.entry - initRiskDist);
+              if (reachedOneR) {
+                const beRaw = isLong ? (pos.entry * 1.0012) : (pos.entry * 0.9988);
+                const decimals = pos.entry >= 1000 ? 2 : (pos.entry >= 1 ? 4 : (pos.entry >= 0.01 ? 6 : 8));
+                const beLevel = +beRaw.toFixed(decimals);
+                const tightens = pos.target
+                  ? (isLong ? (beLevel > pos.stopLoss && beLevel < pos.target) : (beLevel < pos.stopLoss && beLevel > pos.target))
+                  : (isLong ? beLevel > pos.stopLoss : beLevel < pos.stopLoss);
+                if (tightens) {
+                  pos.initialStopLoss = initSl;
+                  pos.stopLoss = beLevel;
+                  pos.breakEvenLocked = true;
+                }
               }
             }
 

@@ -7,27 +7,15 @@
 
 import { StrategyEngine } from '../js/engine/strategyEngine.js';
 import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
+import { formatLevelPrice, isStablecoinAsset, MAX_CONCURRENT_SIGNALS } from '../js/engine/signalEngine.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im56dm5qZm9ndnd2Z2pnYnFxc3h5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE2Mjc2NTAsImV4cCI6MjEwNzIwMzY1MH0._1SPrzenFcZOB7pM0FsO0Nc82DUmTJP74LWGZp6b7wU';
-const MAX_CONCURRENT_SIGNALS = 6;
 
 const TARGET_ASSETS = [
   'BTC', 'ETH', 'SOL', 'XRP', 'ADA', 'AVAX', 'NEAR', 'LINK',
   'SUI', 'DOGE', 'AAVE', 'INJ', 'LTC', 'UNI', 'PEPE'
 ];
-
-function formatLevelPrice(val, asset) {
-  const n = Number(val);
-  if (isNaN(n)) return 0;
-  if (asset === 'BTC') return +n.toFixed(1);
-  if (asset === 'ETH' || asset === 'SOL') return +n.toFixed(2);
-  if (n < 0.001) return +n.toFixed(6);
-  if (n < 0.01) return +n.toFixed(5);
-  if (n < 1) return +n.toFixed(4);
-  if (n < 100) return +n.toFixed(3);
-  return +n.toFixed(2);
-}
 
 function formatSupabaseRow(sig) {
   let meta = {};
@@ -145,6 +133,7 @@ async function runDaemon() {
 
   // 3. Sweep all target assets
   for (const asset of TARGET_ASSETS) {
+    if (isStablecoinAsset(asset)) continue;
     try {
       await new Promise(r => setTimeout(r, 180)); // Polite throttle for Coinbase REST
       const [c1H, c5M] = await Promise.all([
@@ -157,17 +146,19 @@ async function runDaemon() {
       }
 
       const currentPrice = c5M[c5M.length - 1].close;
-      const lastTwoCandles = c5M.slice(-2);
-      const candleHigh = Math.max(...lastTwoCandles.map(c => c.high), currentPrice);
-      const candleLow = Math.min(...lastTwoCandles.map(c => c.low), currentPrice);
 
-      // --- Audit Existing Signals for this asset (Using recent 5M high/low wicks + closed candle) ---
+      // --- Audit Existing Signals for this asset (Only candles since signal was issued) ---
       const assetSignals = existingSignals.filter(s => s.asset === asset);
       for (const sig of assetSignals) {
         let meta = {};
         if (sig.strategy) {
           try { meta = JSON.parse(sig.strategy); } catch (e) {}
         }
+        const sigIssuedAt = Number(meta.issuedAt) || new Date(sig.created_at).getTime() || now;
+        const candlesSinceIssue = c5M.filter(c => (c.time + 5 * 60 * 1000) >= sigIssuedAt).slice(-3);
+        const evalCandles = candlesSinceIssue.length > 0 ? candlesSinceIssue : [c5M[c5M.length - 1]];
+        const candleHigh = Math.max(...evalCandles.map(c => c.high), currentPrice);
+        const candleLow = Math.min(...evalCandles.map(c => c.low), currentPrice);
         const isLong = (sig.direction || 'LONG').toUpperCase() === 'LONG';
         const entryP = Number(sig.entry_price);
         let slP = Number(sig.stop_loss);
@@ -311,9 +302,12 @@ async function runDaemon() {
         const entryPrice = formatLevelPrice(levels.entry, asset);
         const stopLossPrice = formatLevelPrice(levels.stopLoss, asset);
         const takeProfitPrice = formatLevelPrice(targetVal, asset);
+        const roundedRisk = Math.abs(entryPrice - stopLossPrice);
+        const roundedReward = Math.abs(takeProfitPrice - entryPrice);
+        const verifiedRR = roundedRisk > 0 ? +(roundedReward / roundedRisk).toFixed(2) : 0;
 
-        // Physical sanity check
-        if (entryPrice > 0 && stopLossPrice > 0 && takeProfitPrice > 0 && entryPrice !== stopLossPrice && entryPrice !== takeProfitPrice) {
+        // Physical & post-rounding R:R sanity check
+        if (entryPrice > 0 && stopLossPrice > 0 && takeProfitPrice > 0 && entryPrice !== stopLossPrice && entryPrice !== takeProfitPrice && verifiedRR >= 1.5) {
           const sigId = `SIG-${asset}-${now}`;
           const validityMinutes = 45;
           const meta = {
@@ -340,7 +334,7 @@ async function runDaemon() {
             position_size: 0,
             risk_usd: 0,
             reward_usd: 0,
-            rr_ratio: +rr.toFixed(2),
+            rr_ratio: verifiedRR,
             status: 'SIGNAL_PENDING',
             result: null,
             pnl_usd: 0,
@@ -353,7 +347,7 @@ async function runDaemon() {
 
           updatedSignals.push(newSignalRow);
           existingSignals.unshift(newSignalRow);
-          console.log(`[NEW SETUP] ${asset} ${newSignalRow.direction} Limit @ $${entryPrice} (Target: $${takeProfitPrice}, RR: ${rr.toFixed(2)})`);
+          console.log(`[NEW SETUP] ${asset} ${newSignalRow.direction} Limit @ $${entryPrice} (Target: $${takeProfitPrice}, RR: ${verifiedRR.toFixed(2)})`);
         }
       }
     } catch (err) {

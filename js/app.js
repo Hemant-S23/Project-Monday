@@ -10,7 +10,7 @@ import { VoiceAssistant } from './copilot/voiceAssistant.js';
 import { ChartManager } from './ui/chartManager.js';
 import { TerminalUI } from './ui/terminalUI.js';
 import { AuthManager } from './auth/authManager.js';
-import { SignalEngine } from './engine/signalEngine.js';
+import { SignalEngine, classifyClosedSignalOutcome, isStablecoinAsset } from './engine/signalEngine.js';
 
 /**
  * Main Application Orchestrator
@@ -307,10 +307,19 @@ class App {
           (s.asset === closedTrade.asset && (s.status === 'PENDING' || s.status === 'ACTIVE'))
         );
         if (sig) {
-          const isWin = closedTrade.result === 'WIN';
-          sig.status = isWin ? 'TP_HIT' : 'SL_HIT';
+          const outcome = classifyClosedSignalOutcome({
+            exitReason: closedTrade.exitReason || closedTrade.closeReason || closedTrade.result,
+            result: closedTrade.result,
+            rMultiple: closedTrade.rMultiple,
+            pnlUSD: closedTrade.pnlUSD || 0,
+            breakEvenLocked: !!closedTrade.breakEvenLocked || !!sig.breakEvenLocked,
+            riskReward: sig.riskReward || 2.0,
+            tradeId: closedTrade.id || sig.tradeId || null
+          });
+          sig.inPortfolio = false;
+          sig.status = outcome.status;
           sig.closedAt = closedTrade.closedAt || Date.now();
-          sig.realizedR = closedTrade.rMultiple || (isWin ? (sig.riskReward || 2.0) : -1.0);
+          sig.realizedR = outcome.realizedR;
           this.signalEngine.saveSignals();
           this.syncSignalToSupabase(sig).catch(() => {});
           if (this.ui && this.ui.currentSaaSPage === 'signals') {
@@ -1506,7 +1515,8 @@ class App {
     }
   }
 
-  async evaluateAsset(targetAsset) {
+  async evaluateAsset(targetAsset, options = {}) {
+    if (isStablecoinAsset(targetAsset)) return null;
     const adapter = this.getActiveAdapter();
     await adapter.ensureAssetInitialized(targetAsset);
     const currentPrice = adapter.getCurrentPrice(targetAsset);
@@ -1578,7 +1588,7 @@ class App {
     };
 
     // Feed strategy evaluation to Alpha Signals Engine (Auto-Pilot setup unification across genuine market assets)
-    if (this.signalEngine && !isSynthetic && (assetVolume === undefined || assetVolume > 10000 )) {
+    if (!options.skipSignalFeed && this.signalEngine && !isSynthetic && (assetVolume === undefined || assetVolume > 10000 )) {
       this.signalEngine.processStrategyResult(targetAsset, evalData);
     }
 
@@ -1905,7 +1915,7 @@ class App {
             });
 
             if (this.signalEngine) {
-              this.signalEngine.onPositionClosed(pos, closed.result, livePrice);
+              this.signalEngine.onPositionClosed(closed, closed.result, livePrice);
               const linkedSig = this.signalEngine.signals.find(s =>
                 (pos.signalId && s.id === pos.signalId) ||
                 (pos.id && s.tradeId === pos.id)
@@ -1942,8 +1952,9 @@ class App {
         ? [this.currentAsset, ...baseCandidates.filter(a => a !== this.currentAsset)]
         : baseCandidates;
 
-      // Filter out assets that already have active positions to avoid redundant overhead
+      // Filter out stablecoins & assets that already have active positions to avoid redundant overhead
       const availableCandidates = candidateAssets.filter(asset =>
+        !isStablecoinAsset(asset) &&
         !this.paperTrader.openPositions.some(p => p.asset === asset)
       );
 
@@ -1962,7 +1973,7 @@ class App {
               }
             }
 
-            const evalData = await this.evaluateAsset(asset);
+            const evalData = await this.evaluateAsset(asset, { skipSignalFeed: true });
             if (!evalData || !evalData.strategyResult) return null;
 
             const { strategyResult } = evalData;

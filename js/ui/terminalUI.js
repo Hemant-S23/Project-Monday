@@ -4312,11 +4312,18 @@ export class TerminalUI {
       };
     }
 
-    const realized = Number(sig.realizedR || 0);
+    const realized = Number(sig.realizedR);
+    const hasRealized = sig.realizedR !== null && sig.realizedR !== undefined && sig.realizedR !== '' && Number.isFinite(realized);
     return {
       stateClass: 'is-muted',
       priceText,
-      simText: status === 'TP_HIT' ? `Realized +${Math.abs(realized || 2).toFixed(1)}R` : (status === 'BE_HIT' ? `BE Protected +${Math.abs(realized || 0.1).toFixed(1)}R` : (status === 'SL_HIT' ? 'Stopped -1.0R' : 'Archived'))
+      simText: status === 'TP_HIT'
+        ? `Realized +${(hasRealized && realized > 0 ? realized : Number(sig.riskReward || 2)).toFixed(2)}R`
+        : (status === 'BE_HIT'
+          ? `${realized > 0.15 ? 'Secured' : 'BE Protected'} +${(hasRealized ? Math.max(0, realized) : 0.1).toFixed(2)}R`
+          : (status === 'SL_HIT'
+            ? `Stopped ${(hasRealized && realized < 0 ? Math.max(-1.0, realized) : -1.0).toFixed(2)}R`
+            : 'Archived'))
     };
   }
 
@@ -4433,18 +4440,20 @@ export class TerminalUI {
         completedCount++;
         const closedTime = Number(s.closedAt || s.issuedAt || 0);
         const inWindow = !is24H || (closedTime > 0 && (now - closedTime <= 24 * 60 * 60 * 1000));
+        const rNum = Number(s.realizedR);
+        const hasR = s.realizedR !== null && s.realizedR !== undefined && s.realizedR !== '' && Number.isFinite(rNum);
         if (s.status === 'TP_HIT') {
           if (inWindow) {
             hitCount++;
-            cumulativeR += Number(s.realizedR || s.riskReward || 2.0);
+            cumulativeR += (hasR && rNum > 0) ? rNum : Number(s.riskReward || 2.0);
           }
         } else if (s.status === 'BE_HIT') {
           if (inWindow) {
-            cumulativeR += Number(s.realizedR || 0.1);
+            cumulativeR += (hasR && rNum >= 0) ? rNum : 0.1;
           }
         } else if (s.status === 'SL_HIT') {
           if (inWindow) {
-            cumulativeR -= 1.0;
+            cumulativeR += (hasR && rNum < 0) ? Math.max(-1.0, rNum) : -1.0;
           }
         }
       } else if (s.status === 'EXPIRED' || s.status === 'INVALIDATED') {
@@ -4552,16 +4561,21 @@ export class TerminalUI {
           timingPillText = s.breakEvenLocked ? '🛡️ Risk-Free' : 'In Play';
         }
       } else if (s.status === 'TP_HIT') {
+        const tpR = (s.realizedR && Number(s.realizedR) > 0) ? Number(s.realizedR) : Number(s.riskReward || 2);
         statusClass = 'tp';
-        statusLabel = `💎 TARGET HIT (+${s.realizedR || s.riskReward}R)`;
+        statusLabel = `💎 TARGET HIT (+${tpR.toFixed(2)}R)`;
         timingPillText = '🎯 Closed Win';
       } else if (s.status === 'BE_HIT') {
+        const beR = (s.realizedR !== null && s.realizedR !== undefined && Number.isFinite(Number(s.realizedR))) ? Number(s.realizedR) : 0.1;
         statusClass = 'tp';
-        statusLabel = `🛡️ BREAKEVEN SAFE (+${Number(s.realizedR || 0.1).toFixed(2)}R)`;
-        timingPillText = '🛡️ Protected';
+        statusLabel = `${beR > 0.15 ? '✅ PROFIT SECURED' : '🛡️ BREAKEVEN SAFE'} (+${Math.max(0, beR).toFixed(2)}R)`;
+        timingPillText = beR > 0.15 ? '✅ Closed Profit' : '🛡️ Protected';
       } else if (s.status === 'SL_HIT') {
+        const slR = (s.realizedR !== null && s.realizedR !== undefined && Number.isFinite(Number(s.realizedR)) && Number(s.realizedR) < 0)
+          ? Math.max(-1.0, Number(s.realizedR))
+          : -1.0;
         statusClass = 'sl';
-        statusLabel = `🛑 STOPPED OUT (-1.0R)`;
+        statusLabel = `🛑 STOPPED OUT (${slR.toFixed(2)}R)`;
         timingPillText = 'Archived';
       } else if (s.status === 'EXPIRED') {
         statusClass = 'expired';

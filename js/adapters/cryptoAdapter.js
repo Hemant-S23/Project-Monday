@@ -1,4 +1,5 @@
 import { MarketAdapter } from './marketAdapter.js';
+import { isStablecoinAsset } from '../engine/signalEngine.js';
 
 /**
  * Crypto Adapter for Coinbase Exchange Public Feeds (Pure USD - Zero Tether)
@@ -155,7 +156,7 @@ export class CryptoAdapter extends MarketAdapter {
       const data = await res.json();
 
       this.allMarkets = data
-        .filter(item => item.quote_currency === 'USD' && !item.trading_disabled && !item.cancel_only)
+        .filter(item => item.quote_currency === 'USD' && !item.trading_disabled && !item.cancel_only && !isStablecoinAsset(item.base_currency))
         .map(item => {
           const base = item.base_currency;
           const existing = this.allMarkets.find(m => m.baseAsset === base);

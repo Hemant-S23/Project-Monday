@@ -4,13 +4,58 @@
  * enforces dynamic validity windows, and autonomously manages order lifecycle.
  */
 
-function formatLevelPrice(val, asset) {
+export const MAX_CONCURRENT_SIGNALS = 6;
+
+export const STABLECOIN_ASSETS = new Set([
+  'USD1', 'USDT', 'USDC', 'DAI', 'FDUSD', 'USDE', 'PYUSD', 'TUSD', 'USDD',
+  'RLUSD', 'EURC', 'USDP', 'BUSD', 'GUSD', 'PAX', 'FRAX', 'LUSD', 'SUSD',
+  'CRVUSD', 'USDS', 'USDG', 'AUDD', 'CADC', 'GYEN', 'ZUSD', 'EURT', 'USDTB'
+]);
+
+export function isStablecoinAsset(asset) {
+  if (!asset) return false;
+  const clean = String(asset).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return STABLECOIN_ASSETS.has(clean);
+}
+
+/**
+ * Normalizes a closed trade or cloud signal into canonical Alpha Radar status & realized R.
+ * Prevents early circuit-breaker / manual green exits (+0.05R) from impersonating full +2.0R TP hits.
+ */
+export function classifyClosedSignalOutcome({ exitReason = '', result = '', rMultiple = null, pnlUSD = 0, breakEvenLocked = false, riskReward = 2.0, tradeId = null } = {}) {
+  const rrTarget = Math.max(1.5, Number(riskReward) || 2.0);
+  const hasNumericR = rMultiple !== null && rMultiple !== undefined && rMultiple !== '' && Number.isFinite(Number(rMultiple));
+  const rawR = hasNumericR ? Number(rMultiple) : null;
+  const reason = String(exitReason || '').toUpperCase();
+  const res = String(result || '').toUpperCase();
+  const pnl = Number(pnlUSD || 0);
+
+  const isExplicitTP = reason === 'TAKE_PROFIT' || reason === 'TAKE PROFIT HIT' || reason === 'TP_HIT';
+  const isEarlyOrProtectedReason = reason === 'CIRCUIT_BREAKER' || reason === 'MANUAL' || reason === 'BREAKEVEN_LOCK' || reason.includes('SHIELD') || reason.includes('BENCHMARK') || reason.includes('INVALIDATION');
+  const minTrueTpR = Math.max(1.0, rrTarget * 0.7);
+  const isLinkedPartialWin = !!tradeId && res === 'WIN' && rawR !== null && rawR > 0 && rawR < minTrueTpR;
+
+  if (res === 'LOSS' || reason === 'STOP_LOSS' || (rawR !== null && rawR < 0) || pnl < 0) {
+    const settledLossR = (rawR !== null && rawR < 0) ? +Math.max(-1.0, rawR).toFixed(2) : -1.0;
+    return { status: 'SL_HIT', realizedR: settledLossR };
+  }
+
+  if (!isEarlyOrProtectedReason && !isLinkedPartialWin && (isExplicitTP || (res === 'WIN' && rawR !== null && rawR >= minTrueTpR) || (res === 'WIN' && !tradeId && rawR === null))) {
+    const settledR = (rawR !== null && rawR >= 1.0) ? +rawR.toFixed(2) : +rrTarget.toFixed(2);
+    return { status: 'TP_HIT', realizedR: settledR };
+  }
+
+  const settledR = (rawR !== null && rawR >= 0) ? +rawR.toFixed(2) : 0.1;
+  return { status: 'BE_HIT', realizedR: settledR };
+}
+
+export function formatLevelPrice(val, asset) {
   const n = Number(val);
   if (isNaN(n)) return 0;
   if (asset === 'BTC') return +n.toFixed(1);
   if (asset === 'ETH' || asset === 'SOL') return +n.toFixed(2);
   if (n < 0.001) return +n.toFixed(6);
-  if (n < 0.01) return +n.toFixed(5);
+  if (n < 0.1) return +n.toFixed(5);
   if (n < 1) return +n.toFixed(4);
   if (n < 100) return +n.toFixed(3);
   return +n.toFixed(2);
@@ -149,8 +194,33 @@ export class SignalEngine {
       if (ct.strategy) {
         try { meta = JSON.parse(ct.strategy); } catch (e) {}
       }
+      if (isStablecoinAsset(ct.asset)) {
+        const stableIdx = this.signals.findIndex(s => s.id === ct.id || isStablecoinAsset(s.asset));
+        if (stableIdx >= 0) {
+          this.signals.splice(stableIdx, 1);
+          hasChanged = true;
+        }
+        continue;
+      }
       const rawStatus = (ct.status || '').replace('SIGNAL_', '').trim();
-      const status = rawStatus || (ct.result === 'WIN' ? 'TP_HIT' : (ct.result === 'BREAKEVEN' ? 'BE_HIT' : (ct.result === 'LOSS' ? 'SL_HIT' : 'ACTIVE')));
+      let status = rawStatus || (ct.result === 'WIN' ? 'TP_HIT' : (ct.result === 'BREAKEVEN' ? 'BE_HIT' : (ct.result === 'LOSS' ? 'SL_HIT' : 'ACTIVE')));
+      const rrNum = Number(ct.rr_ratio) || 2.0;
+      let realizedR = 0;
+
+      if (status === 'TP_HIT' || status === 'BE_HIT' || status === 'SL_HIT') {
+        const outcome = classifyClosedSignalOutcome({
+          exitReason: meta.exitReason || (status === 'BE_HIT' ? 'BREAKEVEN_LOCK' : (status === 'SL_HIT' ? 'STOP_LOSS' : '')),
+          result: ct.result || (status === 'TP_HIT' ? 'WIN' : (status === 'BE_HIT' ? 'BREAKEVEN' : 'LOSS')),
+          rMultiple: ct.r_multiple,
+          pnlUSD: ct.pnl_usd || 0,
+          breakEvenLocked: !!meta.breakEvenLocked,
+          riskReward: rrNum,
+          tradeId: meta.tradeId || null
+        });
+        status = outcome.status;
+        realizedR = outcome.realizedR;
+      }
+
       const entryP = formatLevelPrice(ct.entry_price, ct.asset);
       const slP = formatLevelPrice(ct.stop_loss, ct.asset);
       const tpP = formatLevelPrice(ct.target_price, ct.asset);
@@ -175,14 +245,13 @@ export class SignalEngine {
 
       if (existingIndex >= 0) {
         const existing = this.signals[existingIndex];
-        // Cloud-First Authority: Always mirror canonical cloud state & breakeven lock updates
-        const nextRealized = Number(ct.r_multiple) || (status === 'TP_HIT' ? (Number(ct.rr_ratio) || 2.0) : (status === 'BE_HIT' ? 0.1 : (status === 'SL_HIT' ? -1.0 : 0)));
-        if (existing.status !== status || existing.stopLossPrice !== slP || !!existing.breakEvenLocked !== !!meta.breakEvenLocked) {
+        // Cloud-First Authority: Always mirror canonical cloud state, breakeven lock, and realized R
+        if (existing.status !== status || existing.stopLossPrice !== slP || !!existing.breakEvenLocked !== !!meta.breakEvenLocked || existing.realizedR !== realizedR) {
           existing.status = status;
           existing.stopLossPrice = slP;
           existing.breakEvenLocked = !!meta.breakEvenLocked;
-          existing.closedAt = ct.closed_at ? new Date(ct.closed_at).getTime() : (meta.closedAt || Date.now());
-          existing.realizedR = nextRealized;
+          existing.closedAt = ct.closed_at ? new Date(ct.closed_at).getTime() : (meta.closedAt || existing.closedAt || Date.now());
+          existing.realizedR = realizedR;
           hasChanged = true;
         }
       } else {
@@ -195,7 +264,7 @@ export class SignalEngine {
           entryPrice: entryP,
           stopLossPrice: slP,
           takeProfitPrice: tpP,
-          riskReward: Number(ct.rr_ratio) || 2.0,
+          riskReward: rrNum,
           confluenceScore: meta.confluenceScore || 85,
           confluenceGrade: meta.confluenceGrade || 'GRADE A',
           rationale: Array.isArray(meta.rationale) && meta.rationale.length > 0 
@@ -210,7 +279,7 @@ export class SignalEngine {
           inPortfolio: false,
           filledAt: meta.filledAt || null,
           closedAt: ct.closed_at ? new Date(ct.closed_at).getTime() : meta.closedAt || null,
-          realizedR: Number(ct.r_multiple) || (status === 'TP_HIT' ? (Number(ct.rr_ratio) || 2.0) : (status === 'BE_HIT' ? 0.1 : (status === 'SL_HIT' ? -1.0 : 0)))
+          realizedR
         };
         this.signals.push(newSig);
         hasChanged = true;
@@ -251,6 +320,7 @@ export class SignalEngine {
    */
   processStrategyResult(asset, evalData) {
     if (!evalData || !evalData.strategyResult) return null;
+    if (isStablecoinAsset(asset)) return null;
     const { strategyResult, currentPrice, currencySymbol = '$' } = evalData;
 
     // 1. Strict Real-Data Gate: For Crypto, reject any signals generated on synthetic/fallback candles
@@ -296,7 +366,7 @@ export class SignalEngine {
 
     // Strict Desk Quality Cap: Prevent flooding >6 simultaneous correlated PENDING/ACTIVE setups
     const openSignalsCount = this.signals.filter(s => s.status === 'PENDING' || s.status === 'ACTIVE').length;
-    if (openSignalsCount >= 6) {
+    if (openSignalsCount >= MAX_CONCURRENT_SIGNALS) {
       return null;
     }
 
@@ -351,8 +421,14 @@ export class SignalEngine {
     const stopLossPrice = formatLevelPrice(slVal, asset);
     const takeProfitPrice = formatLevelPrice(tpVal, asset);
 
-    // Final Guard: Verify that formatted numbers never collapse into each other
+    // Final Guard: Verify that formatted numbers never collapse and post-rounding R:R remains >= 1.5
     if (entryPrice === stopLossPrice || entryPrice === takeProfitPrice || stopLossPrice === takeProfitPrice) {
+      return null;
+    }
+    const roundedRisk = Math.abs(entryPrice - stopLossPrice);
+    const roundedReward = Math.abs(takeProfitPrice - entryPrice);
+    const verifiedRR = roundedRisk > 0 ? +(roundedReward / roundedRisk).toFixed(2) : 0;
+    if (verifiedRR < 1.5) {
       return null;
     }
 
@@ -368,7 +444,7 @@ export class SignalEngine {
       entryPrice,
       stopLossPrice,
       takeProfitPrice,
-      riskReward: +minRR.toFixed(2),
+      riskReward: verifiedRR,
       confluenceScore: strategyResult.confluenceScore || 80,
       confluenceGrade: strategyResult.confluenceGrade || 'GRADE A',
       rationale: Array.isArray(strategyResult.reasoning) && strategyResult.reasoning.length > 0
@@ -510,6 +586,7 @@ export class SignalEngine {
    */
   registerExecutedPosition(pos) {
     if (!pos || !pos.asset) return null;
+    if (isStablecoinAsset(pos.asset)) return null;
     if (pos.id && (pos.id.toLowerCase().includes('test') || pos.id.toLowerCase().includes('bat'))) return null;
     if (pos.asset === 'BTC' && Number(pos.entry) === 60000) return null;
     const now = Date.now();
@@ -530,6 +607,12 @@ export class SignalEngine {
         this.saveSignals();
       }
       return sig;
+    }
+
+    // Respect Alpha Radar concurrent signal desk cap (unless linked to existing PENDING signal above)
+    const openSignalsCount = this.signals.filter(s => s.status === 'PENDING' || s.status === 'ACTIVE').length;
+    if (openSignalsCount >= MAX_CONCURRENT_SIGNALS) {
+      return null;
     }
 
     const stopLossPrice = formatLevelPrice(pos.stopLoss, pos.asset);
@@ -581,20 +664,18 @@ export class SignalEngine {
 
     sig.inPortfolio = false;
     sig.closedAt = now;
-    const pnlVal = Number(closedPos.pnlUSD || closedPos.realizedPnlUSD || 0);
-    const isBeLock = closedPos.exitReason === 'BREAKEVEN_LOCK' || (closedPos.breakEvenLocked && pnlVal >= 0 && result !== 'WIN');
-    const isWin = !isBeLock && (result === 'WIN' || closedPos.result === 'WIN' || closedPos.exitReason === 'TAKE_PROFIT' || closedPos.exitReason === 'Take Profit Hit' || pnlVal >= 0);
-
-    if (isBeLock) {
-      sig.status = 'BE_HIT';
-      sig.realizedR = Number(closedPos.rMultiple) > 0 ? Number(closedPos.rMultiple) : 0.1;
-    } else if (isWin) {
-      sig.status = 'TP_HIT';
-      sig.realizedR = sig.riskReward || 2.0;
-    } else {
-      sig.status = 'SL_HIT';
-      sig.realizedR = -1.0;
-    }
+    const pnlVal = Number(closedPos.pnlUSD ?? closedPos.realizedPnlUSD ?? 0);
+    const outcome = classifyClosedSignalOutcome({
+      exitReason: closedPos.exitReason || closedPos.closeReason || result,
+      result: closedPos.result || result,
+      rMultiple: closedPos.rMultiple,
+      pnlUSD: pnlVal,
+      breakEvenLocked: !!closedPos.breakEvenLocked || !!sig.breakEvenLocked,
+      riskReward: sig.riskReward || 2.0,
+      tradeId: closedPos.id || sig.tradeId || null
+    });
+    sig.status = outcome.status;
+    sig.realizedR = outcome.realizedR;
     this.saveSignals();
   }
 

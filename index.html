@@ -24,6 +24,7 @@
   <!-- Master Stylesheets -->
   <link rel="stylesheet" href="styles/main.css">
   <link rel="stylesheet" href="styles/components.css">
+  <link rel="stylesheet" href="styles/landing.css">
 
   <!-- Supabase JS Client & Project Config -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -46,37 +47,6 @@
       z-index: 1;
       pointer-events: none;
       overflow: hidden;
-    }
-
-    .hero-content {
-      position: relative;
-      z-index: 10;
-      min-height: 94vh;
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      padding-top: 130px;
-      padding-bottom: 60px;
-    }
-
-    /* Floating Orbiting Glass Telemetry Chips */
-    .hero-orbit-chip {
-      position: absolute;
-      z-index: 12;
-      animation: floatParallax 6s ease-in-out infinite alternate;
-      display: none;
-    }
-
-    @media (min-width: 1024px) {
-      .hero-orbit-chip { display: flex; }
-      .chip-pos-1 { top: 22%; right: 8%; animation-delay: 0s; }
-      .chip-pos-2 { bottom: 25%; right: 14%; animation-delay: 1.5s; }
-      .chip-pos-3 { top: 32%; left: 4%; animation-delay: 2.2s; }
-    }
-
-    @keyframes floatParallax {
-      0% { transform: translateY(0px) rotate(0deg); }
-      100% { transform: translateY(-14px) rotate(1.5deg); }
     }
 
     .ticker-pulse-up {
@@ -1411,88 +1381,121 @@
   <!-- =========================================================================
        S1: HERO VIEWPORT & 3D TERRAIN
        ========================================================================= -->
-  <section class="section" style="padding-top: 0; min-height: 100vh; position: relative;">
+  <section class="section hero-viewport-section">
     <!-- Three.js Interactive 3D Mesh Canvas -->
     <div class="hero-3d-canvas-wrap" id="hero_canvas_3d"></div>
 
-    <!-- Orbiting Floating Glass Telemetry Chips -->
-    <div class="hero-orbit-chip chip-pos-1 glass-card glass-profit-border" style="padding: 10px 18px;">
-      <div class="flex items-center gap-2">
-        <i class="ph-bold ph-shield-check text-profit" style="font-size: 1.25rem;"></i>
-        <div>
-          <div class="text-micro text-profit">CONFLUENCE LOCKED</div>
-          <div class="num-ticker text-hi" style="font-weight: 700;">96.4% Grade A+</div>
-        </div>
-      </div>
-    </div>
-
-    <div class="hero-orbit-chip chip-pos-2 glass-card glass-cyan-border" style="padding: 10px 18px;">
-      <div class="flex items-center gap-2">
-        <i class="ph-bold ph-chart-polar text-cyan" style="font-size: 1.25rem;"></i>
-        <div>
-          <div class="text-micro text-cyan">ASYMMETRIC TARGET</div>
-          <div class="num-ticker text-hi" id="hero_orbit_target" style="font-weight: 700;">+3.00R ($78,640)</div>
-        </div>
-      </div>
-    </div>
-
-    <div class="hero-orbit-chip chip-pos-3 glass-card glass-shield-border" style="padding: 10px 18px;">
-      <div class="flex items-center gap-2">
-        <i class="ph-bold ph-warning text-shield" style="font-size: 1.25rem;"></i>
-        <div>
-          <div class="text-micro text-shield">EVENT RISK SHIELD</div>
-          <div class="text-xs text-hi" style="font-weight: 600;">Structural SL Armed</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Hero Content Container -->
+    <!-- Hero Content Container (Split SaaS Cockpit) -->
     <div class="container hero-content">
-      <div style="max-width: 860px;">
-        
-        <!-- Live Telemetry Pill -->
-        <div class="glass-pill" style="margin-bottom: var(--space-3); border-color: var(--cyan-border); color: var(--cyan);">
-          <span class="ai-pulse-dot" style="background: var(--cyan); box-shadow: 0 0 8px var(--cyan);"></span>
-          <span class="text-micro">24/7 PERPETUAL TELEMETRY • NATIVE TIER-1 CRYPTO WSS</span>
+      <div class="hero-bento-shell">
+        <!-- Left Column: Institutional Value Proposition & CTAs -->
+        <div class="hero-copy-col">
+          <!-- Live Telemetry Pill -->
+          <div class="glass-pill hero-eyebrow-pill">
+            <span class="ai-pulse-dot" style="background: var(--cyan); box-shadow: 0 0 8px var(--cyan);"></span>
+            <span class="text-micro">24/7 PERPETUAL TELEMETRY • NATIVE TIER-1 CRYPTO WSS</span>
+          </div>
+
+          <!-- Headline -->
+          <h1 class="text-display-hero hero-headline">
+            Stop gambling on predictions.<br>
+            Trade with <span class="text-gradient-institutional">institutional confluence.</span>
+          </h1>
+
+          <!-- Sub-headline -->
+          <p class="hero-subheadline">
+            The dual-market trading workstation that thinks before you execute. Institutional liquidity sweeps, automated 1:3 asymmetric risk firewalls, and an active Hinglish audio copilot engineered to protect your capital from emotional tilt.
+          </p>
+
+          <!-- CTAs -->
+          <div class="hero-cta-row">
+            <a href="#sandbox" class="btn-primary hero-cta-primary">
+              <i class="ph-bold ph-play"></i> Try the Live Sandbox
+            </a>
+            <button type="button" class="btn-secondary hero-cta-secondary" id="hero_btn_hear_voice">
+              <i class="ph-bold ph-speaker-high" style="color: var(--violet);"></i> Hear MONDAY Speak
+            </button>
+          </div>
+
+          <!-- Trust Strip -->
+          <div class="hero-trust-strip">
+            <span class="glass-pill text-micro text-profit" style="border-color: var(--profit-border);">
+              <i class="ph-bold ph-shield-check"></i> Strict 1:2 R:R Rule
+            </span>
+            <span class="glass-pill text-micro text-risk" style="border-color: var(--risk-border);">
+              <i class="ph-bold ph-prohibit"></i> Liquidation Firewall
+            </span>
+            <span class="glass-pill text-micro text-cyan" style="border-color: var(--cyan-border);">
+              <i class="ph-bold ph-lightning"></i> 24/7 Sub-ms Daemon
+            </span>
+            <span class="glass-pill text-micro text-violet" style="border-color: var(--violet-border);">
+              <i class="ph-bold ph-waveform"></i> Hinglish Voice AI
+            </span>
+          </div>
         </div>
 
-        <!-- Headline -->
-        <h1 class="text-display-hero" style="margin-bottom: var(--space-3);">
-          Stop gambling on predictions. <br>
-          Trade with <span class="text-gradient-institutional">institutional confluence.</span>
-        </h1>
+        <!-- Right Column: Bounded Live Institutional Telemetry Showcase -->
+        <div class="hero-stage-col">
+          <div class="hero-stage-glow"></div>
+          <div class="hero-telemetry-deck">
+            <div class="hero-deck-topbar">
+              <div class="hero-deck-pair">
+                <span class="ai-pulse-dot" style="width: 7px; height: 7px;"></span>
+                <span>BTC/USDT PERP • 1H/5M</span>
+              </div>
+              <span class="hero-deck-grade-pill">
+                <i class="ph-bold ph-seal-check"></i> GRADE A+ LOCKED
+              </span>
+            </div>
 
-        <!-- Sub-headline -->
-        <p class="text-body-lg" style="margin-bottom: var(--space-6); max-width: 680px; color: var(--text-mid);">
-          The dual-market trading workstation that thinks before you execute. Institutional liquidity sweeps, automated 1:3 asymmetric risk firewalls, and an active Hinglish audio copilot engineered to protect your capital from emotional tilt.
-        </p>
+            <div class="hero-deck-kpi-pair">
+              <div class="hero-deck-stat-tile profit-tint">
+                <div class="hero-tile-head">
+                  <span class="hero-tile-label text-profit">CONFLUENCE LOCKED</span>
+                  <i class="ph-bold ph-shield-check text-profit"></i>
+                </div>
+                <div class="hero-tile-val num-ticker text-profit">96.4% Grade A+</div>
+                <div class="hero-confluence-bars" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span>
+                  <span></span><span></span><span></span><span></span>
+                </div>
+                <div class="hero-tile-sub">8/8 SMC Pillars Verified</div>
+              </div>
 
-        <!-- CTAs -->
-        <div class="flex items-center gap-3" style="flex-wrap: wrap; margin-bottom: var(--space-8);">
-          <a href="#sandbox" class="btn-primary" style="padding: 14px 28px; font-size: 1rem;">
-            <i class="ph-bold ph-play"></i> Try the Live Sandbox
-          </a>
-          <button type="button" class="btn-secondary" id="hero_btn_hear_voice" style="padding: 14px 26px; font-size: 1rem;">
-            <i class="ph-bold ph-speaker-high" style="color: var(--violet);"></i> Hear MONDAY Speak
-          </button>
+              <div class="hero-deck-stat-tile shield-tint">
+                <div class="hero-tile-head">
+                  <span class="hero-tile-label text-shield">EVENT RISK SHIELD</span>
+                  <i class="ph-bold ph-shield-warning text-shield"></i>
+                </div>
+                <div class="hero-tile-val">SL Armed</div>
+                <div class="hero-tile-sub">Structural Firewall Active</div>
+              </div>
+            </div>
+
+            <div class="hero-deck-target-card">
+              <div class="hero-target-row">
+                <div>
+                  <div class="hero-tile-label text-cyan">ASYMMETRIC TARGET</div>
+                  <div class="hero-target-val num-ticker" id="hero_orbit_target">+3.00R ($78,640)</div>
+                </div>
+                <span class="code-badge" style="color: #38bdf8; border-color: rgba(56, 189, 248, 0.35);">1:3.0 R:R</span>
+              </div>
+              <div class="hero-rr-track" aria-hidden="true">
+                <div class="hero-rr-risk"></div>
+                <div class="hero-rr-reward"></div>
+              </div>
+              <div class="hero-rr-labels">
+                <span>Max Risk: -1.0R</span>
+                <span>Projected Edge: +3.0R</span>
+              </div>
+            </div>
+
+            <div class="hero-deck-footer">
+              <i class="ph-bold ph-waveform"></i>
+              <span><b>MONDAY Co-Pilot:</b> HTF sweep + OB aligned. Strictly 1:3 R:R firewall armed — zero FOMO entries.</span>
+            </div>
+          </div>
         </div>
-
-        <!-- Trust Strip -->
-        <div class="flex items-center gap-3" style="flex-wrap: wrap;">
-          <span class="glass-pill text-micro text-profit" style="border-color: var(--profit-border);">
-            <i class="ph-bold ph-shield-check"></i> Strict 1:2 R:R Rule
-          </span>
-          <span class="glass-pill text-micro text-risk" style="border-color: var(--risk-border);">
-            <i class="ph-bold ph-prohibit"></i> Liquidation Firewall
-          </span>
-          <span class="glass-pill text-micro text-cyan" style="border-color: var(--cyan-border);">
-            <i class="ph-bold ph-lightning"></i> 24/7 Sub-ms Daemon
-          </span>
-          <span class="glass-pill text-micro text-violet" style="border-color: var(--violet-border);">
-            <i class="ph-bold ph-waveform"></i> Hinglish Voice AI
-          </span>
-        </div>
-
       </div>
     </div>
   </section>

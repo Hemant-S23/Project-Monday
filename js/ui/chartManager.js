@@ -216,6 +216,10 @@ export class ChartManager {
   // 2. TRADINGVIEW LIGHTWEIGHT CHARTS (INDIAN MARKET CANVAS ENGINE)
   // =========================================================================
   destroyLightweightChart() {
+    if (this._lwRetryTimer) {
+      clearInterval(this._lwRetryTimer);
+      this._lwRetryTimer = null;
+    }
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
@@ -246,13 +250,15 @@ export class ChartManager {
     // Check if LightweightCharts global library is ready
     if (!window.LightweightCharts) {
       let retryCount = 0;
-      const retryTimer = setInterval(() => {
+      this._lwRetryTimer = setInterval(() => {
         retryCount++;
         if (window.LightweightCharts) {
-          clearInterval(retryTimer);
+          clearInterval(this._lwRetryTimer);
+          this._lwRetryTimer = null;
           this.renderLightweightChart();
         } else if (retryCount > 25) {
-          clearInterval(retryTimer);
+          clearInterval(this._lwRetryTimer);
+          this._lwRetryTimer = null;
           console.error('[ChartManager] LightweightCharts library failed to load.');
         }
       }, 80);

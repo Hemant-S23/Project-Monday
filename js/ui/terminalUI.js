@@ -3061,6 +3061,12 @@ export class TerminalUI {
   }
 
   updateWatchlistLivePrices() {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const trayWrapper = document.getElementById('watchlist_tray_wrapper');
+    const isTrayOpen = trayWrapper && trayWrapper.classList.contains('open');
+    const isMobileWatchlist = window.innerWidth <= 900 && this.currentMobilePage === 'watchlist';
+    if (!isTrayOpen && !isMobileWatchlist) return;
+
     const trayBody = document.getElementById('watchlist_tray_body');
     if (!trayBody || !this.callbacks || typeof this.callbacks.onGetAssetSnapshot !== 'function') return;
     trayBody.querySelectorAll('[data-watchlist-live]').forEach(el => {
@@ -3074,10 +3080,21 @@ export class TerminalUI {
         : (p >= 1 ? `$${p.toFixed(2)}` : (p >= 0.01 ? `$${p.toFixed(4)}` : `$${p.toFixed(6)}`));
       const chg = Number(m.changePercent || 0);
       const isPos = chg >= 0;
-      el.innerHTML = `
-        <span class="tray-live-price">${fmtP}</span>
-        <span class="tray-live-chg ${isPos ? 'bullish' : 'bearish'}">${isPos ? '+' : ''}${chg.toFixed(2)}%</span>
-      `;
+      const chgStr = `${isPos ? '+' : ''}${chg.toFixed(2)}%`;
+      const chgClass = `tray-live-chg ${isPos ? 'bullish' : 'bearish'}`;
+
+      const priceEl = el.querySelector('.tray-live-price');
+      const chgEl = el.querySelector('.tray-live-chg');
+      if (priceEl && chgEl) {
+        if (priceEl.textContent !== fmtP) priceEl.textContent = fmtP;
+        if (chgEl.textContent !== chgStr) chgEl.textContent = chgStr;
+        if (chgEl.className !== chgClass) chgEl.className = chgClass;
+      } else {
+        el.innerHTML = `
+          <span class="tray-live-price">${fmtP}</span>
+          <span class="${chgClass}">${chgStr}</span>
+        `;
+      }
     });
   }
 
@@ -3704,6 +3721,7 @@ export class TerminalUI {
   startContextTelemetryTicker() {
     if (this._contextTickerInterval) clearInterval(this._contextTickerInterval);
     this._contextTickerInterval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       this.updateRadarRelativeTimes();
     }, 4000);
   }
@@ -3713,7 +3731,8 @@ export class TerminalUI {
     const clockEl = document.getElementById('news_radar_clock');
     if (clockEl) {
       const nowStr = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      clockEl.textContent = `Live Sync • ${nowStr}`;
+      const clockLabel = `Live Sync • ${nowStr}`;
+      if (clockEl.textContent !== clockLabel) clockEl.textContent = clockLabel;
     }
 
     const timeElements = document.querySelectorAll('#news_radar_list .news-time[data-timestamp]');
@@ -3902,11 +3921,17 @@ export class TerminalUI {
     const closeAllBtn = document.getElementById('btn_close_all_positions');
     if (countBadge) countBadge.textContent = positions.length;
 
-    // Smart visibility for Close All Panic Button
+    // Smart visibility for Close All Panic Button (avoid rebuilding DOM every 350ms tick)
     if (closeAllBtn) {
-      if (positions && positions.length > 0) {
-        closeAllBtn.classList.remove('hidden');
-        closeAllBtn.innerHTML = `<i class="ph-bold ph-lightning"></i> <span>Close All</span>`;
+      const hasPos = !!(positions && positions.length > 0);
+      if (hasPos) {
+        if (closeAllBtn.classList.contains('hidden')) {
+          closeAllBtn.classList.remove('hidden');
+        }
+        if (!closeAllBtn.dataset.initializedLabel) {
+          closeAllBtn.innerHTML = `<i class="ph-bold ph-lightning"></i> <span>Close All</span>`;
+          closeAllBtn.dataset.initializedLabel = '1';
+        }
       } else {
         closeAllBtn.classList.add('hidden');
       }
@@ -4788,11 +4813,17 @@ export class TerminalUI {
       });
     });
 
-    // 4. Smooth 1-second Countdown Loop for active pending cards
+    // 4. Smooth 1-second Countdown Loop (active ONLY while Signals tab is open and visible)
     if (this._signalCountdownTimer) clearInterval(this._signalCountdownTimer);
     const pendingSignals = displayed.filter(s => s.status === 'PENDING');
-    if (pendingSignals.length > 0) {
+    if (pendingSignals.length > 0 && this.currentSaaSPage === 'signals') {
       this._signalCountdownTimer = setInterval(() => {
+        if (this.currentSaaSPage !== 'signals') {
+          clearInterval(this._signalCountdownTimer);
+          this._signalCountdownTimer = null;
+          return;
+        }
+        if (typeof document !== 'undefined' && document.hidden) return;
         const now = Date.now();
         let anyExpired = false;
 
@@ -4810,18 +4841,24 @@ export class TerminalUI {
               const sec = Math.floor(rem / 1000);
               const m = Math.floor(sec / 60);
               const secRem = sec % 60;
-              el.innerHTML = `<i class="ph-bold ph-hourglass"></i> ${String(m).padStart(2, '0')}m ${String(secRem).padStart(2, '0')}s remaining`;
-              if (rem < 5 * 60 * 1000) el.classList.add('urgent');
+              const txt = ` ${String(m).padStart(2, '0')}m ${String(secRem).padStart(2, '0')}s remaining`;
+              if (el.lastChild && el.lastChild.nodeType === 3) {
+                if (el.lastChild.nodeValue !== txt) el.lastChild.nodeValue = txt;
+              } else {
+                el.innerHTML = `<i class="ph-bold ph-hourglass"></i>${txt}`;
+              }
+              if (rem < 5 * 60 * 1000 && !el.classList.contains('urgent')) el.classList.add('urgent');
             }
           }
           if (fill) {
-            const pct = Math.max(0, Math.min(100, (rem / totalMs) * 100));
-            fill.style.width = `${pct.toFixed(1)}%`;
+            const pct = `${Math.max(0, Math.min(100, (rem / totalMs) * 100)).toFixed(1)}%`;
+            if (fill.style.width !== pct) fill.style.width = pct;
           }
         });
 
         if (anyExpired) {
           clearInterval(this._signalCountdownTimer);
+          this._signalCountdownTimer = null;
           if (this.currentSaaSPage === 'signals') {
             this.renderSignalsPage();
           }

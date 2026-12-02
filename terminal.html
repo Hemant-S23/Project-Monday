@@ -12,9 +12,13 @@
   <meta http-equiv="Expires" content="0">
   
   <!-- PWA & Mobile Meta -->
-  <link rel="manifest" href="manifest.json">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
   <meta name="theme-color" content="#06070a">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="MONDAY">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 
   <!-- High-Speed DNS Pre-connect for Zero-Lag Boot -->
@@ -811,6 +815,12 @@
         <i class="ph ph-arrow-right arr-ico"></i>
       </button>
 
+      <button class="drawer-menu-item" id="d_install_pwa" data-pwa-install type="button" style="display: none;">
+        <i class="ph-bold ph-download-simple item-ico emerald"></i>
+        <span>Install MONDAY App</span>
+        <span class="d-chip" style="background: rgba(16,185,129,0.16); color: #34d399; border-color: rgba(16,185,129,0.35);">Chrome App</span>
+      </button>
+
       <button class="drawer-menu-item" id="d_toggle_voice" type="button">
         <i class="ph ph-speaker-high item-ico cyan"></i>
         <span>Hinglish Audio Copilot</span>
@@ -1290,6 +1300,15 @@
                   <span>Hinglish Audio Copilot</span>
                 </div>
                 <span class="popover-toggle-badge" id="popover_voice_badge">OFF</span>
+              </button>
+
+              <!-- Install Chrome Desktop/Mobile App Trigger -->
+              <button class="popover-menu-item" id="popover_install_pwa" data-pwa-install type="button" style="display: none;">
+                <div class="menu-item-left">
+                  <i class="ph-bold ph-download-simple item-icon emerald"></i>
+                  <span>Install MONDAY App</span>
+                </div>
+                <span class="popover-toggle-badge" style="color: #34d399; border-color: rgba(16,185,129,0.4);">App</span>
               </button>
             </div>
 
@@ -2958,18 +2977,7 @@
     });
   </script>
 
-  <!-- PWA Offline Service Worker Registration with Seamless Cache Refresh -->
-  <script type="module">
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js').then((reg) => {
-          reg.update().catch(() => {});
-          if (reg.waiting) {
-            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-          }
-        }).catch(() => {});
-      });
-    }
-  </script>
+  <!-- PWA Installer & Smart Service Worker Registration -->
+  <script type="module" src="js/foundation/pwaInstall.js"></script>
 </body>
 </html>

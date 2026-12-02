@@ -184,14 +184,13 @@ export class LiveMarketsFeed {
   }
 
   updateMarqueeDOM(sym) {
+    if (this.isTabHidden) return;
     const data = this.prices[sym];
     if (!data) return;
 
     const formattedPrice = sym === 'SOL' 
       ? `$${data.price.toFixed(2)}` 
-      : sym === 'ETH' 
-        ? `$${data.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-        : `$${data.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      : `$${data.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
     const isPositive = data.changePct >= 0;
     const sign = isPositive ? '+' : '';
@@ -199,12 +198,13 @@ export class LiveMarketsFeed {
     const trendClass = isPositive ? 'text-profit' : 'text-loss';
     const iconClass = isPositive ? 'ph-bold ph-trend-up text-profit' : 'ph-bold ph-trend-down text-loss';
 
+    const nextHtml = `<i class="${iconClass}"></i> ${sym} ${formattedPrice} <span class="${trendClass}">${formattedChange}</span>`;
     const items = document.querySelectorAll(`[data-ticker-asset="${sym}"]`);
     items.forEach(el => {
-      el.innerHTML = `<i class="${iconClass}"></i> ${sym} ${formattedPrice} <span class="${trendClass}">${formattedChange}</span>`;
-      // Flash micro glow
-      el.classList.add(isPositive ? 'ticker-pulse-up' : 'ticker-pulse-down');
-      setTimeout(() => el.classList.remove('ticker-pulse-up', 'ticker-pulse-down'), 400);
+      if (el.dataset.lastHtml !== nextHtml) {
+        el.innerHTML = nextHtml;
+        el.dataset.lastHtml = nextHtml;
+      }
     });
   }
 
@@ -216,27 +216,33 @@ export class LiveMarketsFeed {
     const riskDist = Math.round(btcPrice * 0.0065); // ~0.65% stop
     const targetPrice = Math.round(btcPrice + (riskDist * 3.0));
 
-    targetEl.textContent = `+3.00R ($${targetPrice.toLocaleString()})`;
+    const nextText = `+3.00R ($${targetPrice.toLocaleString()})`;
+    if (targetEl.textContent !== nextText) {
+      targetEl.textContent = nextText;
+    }
   }
 
   startMicroTickSimulation() {
-    // Subtle realistic micro-ticks for Indian assets (AVAX, DOGE, SUI, etc.)
-    setInterval(() => {
+    // Subtle ticker cadence for secondary marquee badges without breaking currency/trend colors
+    if (this._microTickTimer) clearInterval(this._microTickTimer);
+    this._microTickTimer = setInterval(() => {
       if (this.isTabHidden) return;
-      const indianAssets = ['AVAX', 'NEAR', 'SUI', 'LINK', 'DOGE'];
-      const chosen = indianAssets[Math.floor(Math.random() * indianAssets.length)];
+      const marqueeAssets = ['AVAX', 'NEAR', 'SUI', 'LINK', 'DOGE'];
+      const chosen = marqueeAssets[Math.floor(Math.random() * marqueeAssets.length)];
       const item = this.prices[chosen];
-      if (!item) return;
+      if (!item || !item.price) return;
 
-      const delta = (Math.random() - 0.49) * (item.price * 0.0004);
-      item.price = Number((item.price + delta).toFixed(2));
+      const delta = (Math.random() - 0.49) * (item.price * 0.0003);
+      item.price = Number((item.price + delta).toFixed(item.price >= 1 ? 2 : 4));
 
+      const isPos = item.changePct >= 0;
+      const sign = isPos ? '+' : '';
+      const trendClass = isPos ? 'text-profit' : 'text-loss';
+      const iconClass = isPos ? 'ph-bold ph-trend-up text-profit' : 'ph-bold ph-trend-down text-loss';
+      const nextHtml = `<i class="${iconClass}"></i> ${chosen} $${item.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} <span class="${trendClass}">(${sign}${item.changePct.toFixed(2)}%)</span>`;
       const items = document.querySelectorAll(`[data-ticker-asset="${chosen}"]`);
-      const isPositive = item.changePct >= 0;
-      const sign = isPositive ? '+' : '';
-      const prefix = chosen === 'AVAX' ? '' : '$';
       items.forEach(el => {
-        el.innerHTML = `<i class="ph-bold ph-trend-up text-profit"></i> ${chosen} ${prefix}${item.price.toLocaleString('en-IN', { minimumFractionDigits: 2 })} <span class="text-profit">(${sign}${item.changePct.toFixed(2)}%)</span>`;
+        el.innerHTML = nextHtml;
       });
     }, 4500);
   }

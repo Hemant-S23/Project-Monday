@@ -63,6 +63,7 @@ export class CryptoAdapter extends MarketAdapter {
 
     // Pre-populate warm cache for all 36 crypto markets
     this.cache = {};
+    this.rebuildMarketMap();
     this.allMarkets.forEach(m => {
       const p = m.baseAsset === 'BTC' ? lastBtc : m.price;
       this.cache[m.baseAsset] = {
@@ -216,6 +217,8 @@ export class CryptoAdapter extends MarketAdapter {
         { baseAsset: 'LINK', symbol: 'LINK/USD', rawSymbol: 'LINK-USD', price: 12.18, changePercent: 1.30, volume: 280000000 },
         { baseAsset: 'PEPE', symbol: 'PEPE/USD', rawSymbol: 'PEPE-USD', price: 0.0000105, changePercent: 8.50, volume: 260000000 }
       ];
+    } finally {
+      this.rebuildMarketMap();
     }
   }
 
@@ -460,7 +463,7 @@ export class CryptoAdapter extends MarketAdapter {
               this.updateLatestCandle(asset, price);
             }
 
-            const marketItem = this.allMarkets.find(m => m.baseAsset === asset);
+            const marketItem = this.marketMap ? this.marketMap.get(asset) : this.allMarkets.find(m => m.baseAsset === asset);
             if (marketItem) {
               marketItem.price = price;
               marketItem.isLivePrice = true;
@@ -523,8 +526,10 @@ export class CryptoAdapter extends MarketAdapter {
   startPolling() {
     // Intelligent Staggered REST Candle Synchronizer (Zero Rate-Limit Overhead)
     let pollCursor = 0;
+    if (this.pollingTimer) clearInterval(this.pollingTimer);
     this.pollingTimer = setInterval(async () => {
-      const activeAssets = Array.from(new Set(['BTC', 'ETH', 'SOL', ...Array.from(this.subscribers.keys())]));
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const activeAssets = Array.from(new Set(['BTC', 'ETH', 'SOL', ...Array.from(this.subscribers.keys())])).filter(a => a !== '*');
       if (activeAssets.length === 0) return;
 
       // Rotate 4 assets per cycle to guarantee zero 429 HTTP rate limits
@@ -571,21 +576,30 @@ export class CryptoAdapter extends MarketAdapter {
     return this.cache[asset]?.[timeframe] || [];
   }
 
+  rebuildMarketMap() {
+    this.marketMap = new Map();
+    if (Array.isArray(this.allMarkets)) {
+      for (const m of this.allMarkets) {
+        if (m && m.baseAsset) this.marketMap.set(m.baseAsset, m);
+      }
+    }
+  }
+
   hasLivePrice(asset) {
     if (this.cache[asset]?.isLivePrice && this.cache[asset]?.price > 0) return true;
-    const meta = this.allMarkets.find(m => m.baseAsset === asset);
+    const meta = this.marketMap ? this.marketMap.get(asset) : this.allMarkets.find(m => m.baseAsset === asset);
     return !!(meta?.isLivePrice && meta?.price > 0);
   }
 
   getCurrentPrice(asset) {
     if (this.cache[asset]?.isLivePrice && this.cache[asset]?.price > 0) return this.cache[asset].price;
-    const meta = this.allMarkets.find(m => m.baseAsset === asset);
+    const meta = this.marketMap ? this.marketMap.get(asset) : this.allMarkets.find(m => m.baseAsset === asset);
     return (meta?.isLivePrice && meta?.price > 0) ? meta.price : 0;
   }
 
   getSnapshot(asset) {
     const cached = this.cache[asset] || {};
-    const meta = this.allMarkets.find(m => m.baseAsset === asset) || {};
+    const meta = (this.marketMap ? this.marketMap.get(asset) : this.allMarkets.find(m => m.baseAsset === asset)) || {};
     const hasLive = this.hasLivePrice(asset);
     const price = hasLive ? (cached.isLivePrice ? cached.price : meta.price) : 0;
     const changePercent = cached.changePercent !== undefined ? cached.changePercent : (meta.changePercent || 0);

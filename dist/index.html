@@ -7,9 +7,13 @@
   <meta name="description" content="Stop gambling on predictions. Trade with institutional confluence. Project MONDAY combines live execution, 8-step ICT/SMC confluence, 1:3.0 asymmetric risk firewalls, and an active Hinglish audio copilot.">
 
   <!-- PWA & Mobile Meta -->
-  <link rel="manifest" href="/assets/manifest-BMy5KoAm.json">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
   <meta name="theme-color" content="#06070a">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="MONDAY">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 
   <!-- High-Speed DNS Pre-connect -->
@@ -37,13 +41,14 @@
     }
   }
   </script>
-  <script type="module" crossorigin src="/assets/main-DCT-NBCj.js"></script>
+  <script type="module" crossorigin src="/assets/main-BkEholEj.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/cursorGlow-rTn_5kUq.js">
   <link rel="modulepreload" crossorigin href="/assets/smoothScroll-CMC5_6UR.js">
   <link rel="modulepreload" crossorigin href="/assets/supabaseConfig-D6mQf38Z.js">
   <link rel="modulepreload" crossorigin href="/assets/hero3D-C_AUbSwh.js">
   <link rel="modulepreload" crossorigin href="/assets/sfx-MDBYrNh4.js">
   <link rel="modulepreload" crossorigin href="/assets/overlays-DujGqP3K.js">
+  <link rel="modulepreload" crossorigin href="/assets/pwaInstall-CAEg2k3M.js">
   <link rel="stylesheet" crossorigin href="/assets/smoothScroll-EE2PsWrZ.css">
   <link rel="stylesheet" crossorigin href="/assets/main-DNQ-F8I1.css">
   <link rel="stylesheet" crossorigin href="/assets/components--KCpGCq7.css">
@@ -80,6 +85,9 @@
 
     <!-- Right Actions -->
     <div class="nav-actions">
+      <button type="button" class="cmd-k-chip" data-pwa-install style="display: none; border-color: rgba(16,185,129,0.45); color: #34d399;" title="Install Project MONDAY as a native Chrome App">
+        <i class="ph-bold ph-download-simple"></i> Install App
+      </button>
       <a href="pages/auth.html" class="btn-ghost nav-auth-link" id="nav_auth_btn">Sign In</a>
       <button type="button" class="cmd-k-chip" id="nav_btn_cmdk" title="Press Ctrl+K to search">
         <i class="ph-bold ph-command"></i> Ctrl+K
@@ -123,6 +131,11 @@
           <span>About</span>
           <i class="ph-bold ph-caret-right text-low" style="margin-left: auto;"></i>
         </a>
+        <button type="button" class="mobile-nav-link" data-pwa-install style="display: none; width: 100%; border: 1px solid rgba(16,185,129,0.35); background: rgba(16,185,129,0.08);">
+          <i class="ph-bold ph-download-simple text-profit"></i>
+          <span>Install MONDAY App</span>
+          <i class="ph-bold ph-arrow-up-right text-profit" style="margin-left: auto;"></i>
+        </button>
       </div>
       <div class="mobile-drawer-footer">
         <button type="button" class="mobile-search-trigger" id="mobile_drawer_cmdk">
@@ -1467,5 +1480,7 @@
   <!-- Foundation & Component Scripts -->
 
   <!-- Master Landing Page Script Orchestrator -->
+
+  <!-- Chrome PWA Installer & Service Worker Controller -->
 </body>
 </html>

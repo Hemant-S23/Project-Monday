@@ -1501,6 +1501,7 @@ class App {
     }
 
     // Throttled 350ms UI DOM Pipeline (Keeps TP/SL evaluation instant while eliminating 60 FPS DOM thrashing on mobile & desktop)
+    if (typeof document !== 'undefined' && document.hidden) return;
     if (!this._hudRenderScheduled) {
       const now = Date.now();
       const elapsed = now - (this._lastHudRenderAt || 0);
@@ -1953,8 +1954,14 @@ class App {
     }
   }
 
-  async scanAndExecuteAutoPilot() {
+  async scanAndExecuteAutoPilot(forceScan = false) {
     if (!this.autoPilotEnabled || this.isAutoPilotScanning) return;
+    const nowScan = Date.now();
+    // Throttle multi-asset REST swarm sweeps to max once per 20s to eliminate CPU & HTTP 429 lag
+    if (!forceScan && this._lastAutoPilotScanAt && (nowScan - this._lastAutoPilotScanAt < 20000)) {
+      return;
+    }
+    this._lastAutoPilotScanAt = nowScan;
     this.isAutoPilotScanning = true;
 
     try {
@@ -1962,11 +1969,17 @@ class App {
       const openPositions = this.paperTrader.openPositions;
       if (openPositions.length >= settings.maxTrades) return;
 
-      // 🛡️ FULL-MARKET PARALLEL SCANNER (All coins evaluated simultaneously)
-      const baseCandidates = this.cryptoAdapter?.allMarkets ? this.cryptoAdapter.allMarkets.map(m => m.baseAsset) : ['BTC', 'ETH', 'SOL'];
-      const candidateAssets = this.currentAsset
-        ? [this.currentAsset, ...baseCandidates.filter(a => a !== this.currentAsset)]
-        : baseCandidates;
+      // Prioritize current asset, starred watchlist, and top 30 liquid markets (never blast 300+ REST requests at once)
+      const baseCandidates = this.cryptoAdapter?.allMarkets
+        ? this.cryptoAdapter.allMarkets.slice(0, 30).map(m => m.baseAsset)
+        : ['BTC', 'ETH', 'SOL'];
+      const starredAssets = this.ui?.getStarredList ? this.ui.getStarredList('Crypto') : [];
+      const candidateSet = new Set([
+        ...(this.currentAsset ? [this.currentAsset] : []),
+        ...starredAssets,
+        ...baseCandidates
+      ]);
+      const candidateAssets = Array.from(candidateSet);
 
       // Filter out stablecoins & assets that already have active positions to avoid redundant overhead
       const availableCandidates = candidateAssets.filter(asset =>
@@ -1974,61 +1987,67 @@ class App {
         !this.paperTrader.openPositions.some(p => p.asset === asset)
       );
 
-      // 🚀 PARALLEL SWARM EVALUATION: Evaluate all candidate coins simultaneously (<400ms)
-      const swarmResults = await Promise.all(
-        availableCandidates.map(async (asset) => {
-          try {
-            if (!this.autoPilotEnabled) return null;
+      // Batched concurrency evaluation (5 assets per wave keeps main thread & network silky-smooth)
+      const swarmResults = [];
+      for (let i = 0; i < availableCandidates.length; i += 5) {
+        if (!this.autoPilotEnabled) break;
+        const batch = availableCandidates.slice(i, i + 5);
+        const batchResults = await Promise.all(
+          batch.map(async (asset) => {
+            try {
+              if (!this.autoPilotEnabled) return null;
 
-            // 0. Asset-Specific Event Risk Shield Gatekeeper (Capital Preservation Armor)
-            if (settings.eventShieldEnabled) {
-              const assetRisk = this.newsEngine.getOverallEventRisk(asset, 'Crypto');
-              if (assetRisk && assetRisk.isShieldTriggered) {
-                console.log(`[Auto-Pilot Swarm] Skipping ${asset}: Event Risk Shield active (${assetRisk.summary || 'Shock Catalyst'}).`);
+              // 0. Asset-Specific Event Risk Shield Gatekeeper (Capital Preservation Armor)
+              if (settings.eventShieldEnabled) {
+                const assetRisk = this.newsEngine.getOverallEventRisk(asset, 'Crypto');
+                if (assetRisk && assetRisk.isShieldTriggered) {
+                  console.log(`[Auto-Pilot Swarm] Skipping ${asset}: Event Risk Shield active (${assetRisk.summary || 'Shock Catalyst'}).`);
+                  return null;
+                }
+              }
+
+              const evalData = await this.evaluateAsset(asset, { skipSignalFeed: true });
+              if (!evalData || !evalData.strategyResult) return null;
+
+              const { strategyResult } = evalData;
+              const proposedDir = strategyResult.direction || 'LONG';
+              const entryLvl = strategyResult.levels?.entry;
+              const targetLvl = strategyResult.levels?.target;
+
+              // 1. Mandatory Cooldown Guard
+              if (this.isAssetOnCooldown(asset, proposedDir)) {
                 return null;
               }
-            }
 
-            const evalData = await this.evaluateAsset(asset, { skipSignalFeed: true });
-            if (!evalData || !evalData.strategyResult) return null;
+              // 2. Setup Exhaustion Guard: Prevent re-trading identical completed setup
+              if (entryLvl && targetLvl && this.isSetupExhausted(asset, proposedDir, entryLvl, targetLvl)) {
+                return null;
+              }
 
-            const { strategyResult } = evalData;
-            const proposedDir = strategyResult.direction || 'LONG';
-            const entryLvl = strategyResult.levels?.entry;
-            const targetLvl = strategyResult.levels?.target;
+              // Dynamic execution eligibility: Either state is CONFIRMED, or score meets user standards
+              const isEligible = (
+                strategyResult.state === 'CONFIRMED' ||
+                (strategyResult.confluenceScore >= settings.minConfluence && strategyResult.levels?.rrRatio >= settings.minRR)
+              ) && strategyResult.levels;
 
-            // 1. Mandatory Cooldown Guard
-            if (this.isAssetOnCooldown(asset, proposedDir)) {
+              return {
+                asset,
+                proposedDir,
+                strategyResult,
+                isEligible,
+                confluenceScore: strategyResult.confluenceScore || 0,
+                currentPrice: evalData.currentPrice,
+                state: strategyResult.state,
+                htfTrend: strategyResult.htfTrend?.direction
+              };
+            } catch (err) {
+              console.warn(`[Auto-Pilot Swarm] Error on ${asset}:`, err.message);
               return null;
             }
-
-            // 2. Setup Exhaustion Guard: Prevent re-trading identical completed setup
-            if (entryLvl && targetLvl && this.isSetupExhausted(asset, proposedDir, entryLvl, targetLvl)) {
-              return null;
-            }
-
-            // Dynamic execution eligibility: Either state is CONFIRMED, or score meets user standards
-            const isEligible = (
-              strategyResult.state === 'CONFIRMED' ||
-              (strategyResult.confluenceScore >= settings.minConfluence && strategyResult.levels?.rrRatio >= settings.minRR)
-            ) && strategyResult.levels;
-
-            return {
-              asset,
-              proposedDir,
-              strategyResult,
-              isEligible,
-              confluenceScore: strategyResult.confluenceScore || 0,
-              currentPrice: evalData.currentPrice,
-              state: strategyResult.state,
-              htfTrend: strategyResult.htfTrend?.direction
-            };
-          } catch (err) {
-            console.warn(`[Auto-Pilot Swarm] Error on ${asset}:`, err.message);
-            return null;
-          }
-        })
-      );
+          })
+        );
+        swarmResults.push(...batchResults);
+      }
 
       // Feed full multi-asset radar overview to Copilot Brain so it knows what's happening across all coins
       const validSwarm = swarmResults.filter(Boolean);

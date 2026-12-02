@@ -172,7 +172,7 @@
 
 .hero-stage-glow {
   position: absolute;
-  inset: -18px;
+  inset: -14px;
   border-radius: 28px;
   background: radial-gradient(
     circle at 75% 20%,
@@ -180,7 +180,6 @@
     rgba(6, 182, 212, 0.12) 45%,
     transparent 75%
   );
-  filter: blur(28px);
   pointer-events: none;
   z-index: 0;
 }
@@ -188,12 +187,12 @@
 .hero-telemetry-deck {
   position: relative;
   z-index: 1;
-  background: linear-gradient(165deg, rgba(14, 20, 34, 0.88) 0%, rgba(8, 12, 22, 0.94) 100%);
+  background: linear-gradient(165deg, rgba(14, 20, 34, 0.9) 0%, rgba(8, 12, 22, 0.96) 100%);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 22px;
   padding: 20px;
-  backdrop-filter: blur(28px) saturate(160%);
-  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   box-shadow:
     0 24px 60px -16px rgba(0, 0, 0, 0.8),
     0 0 0 1px rgba(6, 182, 212, 0.08),
@@ -456,4 +455,28 @@
     grid-template-columns: 1fr;
     gap: 10px;
   }
+}
+
+/* =========================================================================
+   5. CHROME 60FPS SCROLL & COMPOSITOR OPTIMIZATION (ZERO BLUR JANK)
+   ========================================================================= */
+section .glass-card,
+section .glass-panel,
+section .engine-luxury-card,
+section .pricing-luxury-card,
+section .copilot-voice-card,
+section .copilot-chat-card,
+.comparison-table-wrap,
+.marquee-wrapper {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+section .glass-card,
+section .glass-panel {
+  background: rgba(13, 17, 29, 0.88);
+}
+
+section .copilot-voice-card::before {
+  filter: none !important;
 }

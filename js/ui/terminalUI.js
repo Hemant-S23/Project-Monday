@@ -2593,12 +2593,15 @@ export class TerminalUI {
       orderAvail.textContent = this.formatMoney(this.orderState.availableBalance);
     }
 
-    // Enable/disable chips above max leverage
-    document.querySelectorAll('.lev-chip').forEach(chip => {
-      const chipLev = parseInt(chip.dataset.lev, 10);
-      const isAllowed = chipLev <= spec.maxLeverage;
-      chip.style.display = isAllowed ? 'block' : 'none';
-    });
+    // Enable/disable chips above max leverage (skip DOM mutation unless asset/max changed)
+    if (this._lastLevMax !== spec.maxLeverage) {
+      this._lastLevMax = spec.maxLeverage;
+      document.querySelectorAll('.lev-chip').forEach(chip => {
+        const chipLev = parseInt(chip.dataset.lev, 10);
+        const isAllowed = chipLev <= spec.maxLeverage;
+        chip.style.display = isAllowed ? 'block' : 'none';
+      });
+    }
 
     // Calculate full telemetry
     const telemetry = this.derivativesEngine.calculateOrderTelemetry({
@@ -3134,9 +3137,8 @@ export class TerminalUI {
         priceEl.textContent = this.formatPrice(price);
 
         if (oldPrice > 0 && price !== oldPrice) {
-          priceEl.classList.remove('tick-up', 'tick-down');
-          void priceEl.offsetWidth; // Trigger reflow for re-animation
-          priceEl.classList.add(price > oldPrice ? 'tick-up' : 'tick-down');
+          priceEl.classList.toggle('tick-up', price > oldPrice);
+          priceEl.classList.toggle('tick-down', price < oldPrice);
         }
       } else {
         priceEl.textContent = '--';

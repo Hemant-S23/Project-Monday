@@ -22,8 +22,8 @@
   --glass-border:    rgba(255, 255, 255, 0.08);
   --glass-border-hi: rgba(255, 255, 255, 0.18);
   --glass-border-glow: rgba(255, 255, 255, 0.25);
-  --glass-blur:      blur(20px) saturate(160%);
-  --glass-blur-sm:   blur(12px) saturate(140%);
+  --glass-blur:      blur(10px) saturate(135%);
+  --glass-blur-sm:   blur(6px) saturate(120%);
 
   /* Semantic System Colors (Strictly Functional) */
   --profit:          #10b981;   /* Emerald: Long / Profit / Grade A */

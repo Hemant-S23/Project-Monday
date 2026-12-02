@@ -13,6 +13,7 @@ export class CursorGlowEngine {
   }
 
   init() {
+    if (window.matchMedia && window.matchMedia('(hover: none)').matches) return;
     window.addEventListener('mousemove', (e) => this.onMouseMove(e), { passive: true });
   }
 
@@ -20,6 +21,10 @@ export class CursorGlowEngine {
     const card = e.target && e.target.closest ? e.target.closest('.glass-card, .glass-hero-card') : null;
     if (!card) {
       this.activeCard = null;
+      return;
+    }
+
+    if (Math.abs(e.clientX - this.mousePosition.x) < 4 && Math.abs(e.clientY - this.mousePosition.y) < 4 && this.activeCard === card) {
       return;
     }
 

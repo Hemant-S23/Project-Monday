@@ -22,7 +22,9 @@ export class Hero3DVisualizer {
     this.camera = null;
     this.renderer = null;
     this.particles = null;
-    this.particleCount = 1800;
+    this._cols = 48;
+    this._rows = 24;
+    this.particleCount = this._cols * this._rows;
     this.mouseX = 0;
     this.mouseY = 0;
     this.targetMouseX = 0;
@@ -31,13 +33,16 @@ export class Hero3DVisualizer {
     this.animFrameId = null;
     this._isDestroyed = false;
     this._isScrolling = false;
+    this._isInViewport = true;
     this._scrollTimeout = null;
+    this._observer = null;
     this._lastFrameTime = 0;
 
     // Bound listeners for clean lifecycle
     this._onMouseMove = this._onMouseMove.bind(this);
     this._onResize = this._onResize.bind(this);
     this._onScroll = this._onScroll.bind(this);
+    this._onVisibilityChange = this._onVisibilityChange.bind(this);
 
     this.init();
   }
@@ -62,7 +67,7 @@ export class Hero3DVisualizer {
         preserveDrawingBuffer: false
       });
       this.renderer.setSize(width, height);
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
       
       const canvasEl = this.renderer.domElement;
       canvasEl.style.width = '100%';
@@ -79,9 +84,9 @@ export class Hero3DVisualizer {
       const positions = new Float32Array(this.particleCount * 3);
       const colors = new Float32Array(this.particleCount * 3);
 
-      const cols = 60;
-      const rows = 30;
-      const spacing = 4.5;
+      const cols = this._cols;
+      const rows = this._rows;
+      const spacing = 5.4;
 
       const colorEmerald = new THREE.Color(0x10b981);
       const colorCyan = new THREE.Color(0x06b6d4);
@@ -136,13 +141,41 @@ export class Hero3DVisualizer {
       const vp = document.getElementById('saas_main_viewport');
       if (vp) vp.addEventListener('scroll', this._onScroll, { passive: true });
 
-      // 6. Resize Listener
+      // 6. Resize & Visibility Lifecycle
       window.addEventListener('resize', this._onResize, { passive: true });
+      document.addEventListener('visibilitychange', this._onVisibilityChange, { passive: true });
 
-      // 7. Start Loop
+      // 7. Pause WebGL completely whenever Hero scrolls out of viewport (0% offscreen GPU burn)
+      if ('IntersectionObserver' in window) {
+        this._observer = new IntersectionObserver((entries) => {
+          const entry = entries && entries[0];
+          const visible = !!(entry && entry.isIntersecting);
+          this._isInViewport = visible;
+          if (visible && !this.animFrameId && !document.hidden && !this._isDestroyed) {
+            this.animate();
+          } else if (!visible && this.animFrameId) {
+            cancelAnimationFrame(this.animFrameId);
+            this.animFrameId = null;
+          }
+        }, { threshold: 0.01 });
+        this._observer.observe(this.container);
+      }
+
+      // 8. Start Loop
       this.animate();
     } catch (err) {
       console.warn('[Hero3DVisualizer] WebGL initialization skipped:', err);
+    }
+  }
+
+  _onVisibilityChange() {
+    if (document.hidden) {
+      if (this.animFrameId) {
+        cancelAnimationFrame(this.animFrameId);
+        this.animFrameId = null;
+      }
+    } else if (this._isInViewport && !this.animFrameId && !this._isDestroyed) {
+      this.animate();
     }
   }
 
@@ -170,16 +203,19 @@ export class Hero3DVisualizer {
   }
 
   animate() {
-    if (this._isDestroyed) return;
+    if (this._isDestroyed || document.hidden || !this._isInViewport) {
+      this.animFrameId = null;
+      return;
+    }
 
     this.animFrameId = requestAnimationFrame(() => this.animate());
 
-    // Zero-lag optimization: Pause rendering when browser tab is hidden or when viewport is scrolling
-    if (document.hidden || this._isScrolling) return;
+    // Zero-lag optimization: Skip rendering frame while viewport is scrolling
+    if (this._isScrolling) return;
 
-    // Cap background 3D particle mesh at ~30 FPS to yield main-thread and GPU cycles to UI & charts
+    // Cap background 3D particle mesh at ~28 FPS to yield main-thread and GPU cycles to UI & charts
     const now = performance.now();
-    if (now - this._lastFrameTime < 32) return;
+    if (now - this._lastFrameTime < 36) return;
     this._lastFrameTime = now;
 
     const elapsed = this.clock.getElapsedTime();
@@ -193,14 +229,14 @@ export class Hero3DVisualizer {
 
     // Organic wave ripple across particles (optimized outer loop sin calculation)
     const positions = this.particles.geometry.attributes.position.array;
-    const cols = 60;
-    const rows = 30;
+    const cols = this._cols;
+    const rows = this._rows;
     let idx = 0;
 
     for (let i = 0; i < cols; i++) {
-      const sinI = Math.sin(i * 0.25 + elapsed * 1.5) * 6;
+      const sinI = Math.sin(i * 0.28 + elapsed * 1.45) * 6;
       for (let j = 0; j < rows; j++) {
-        const wave = sinI * Math.cos(j * 0.2 + elapsed * 1.2);
+        const wave = sinI * Math.cos(j * 0.22 + elapsed * 1.15);
         positions[idx * 3 + 1] = wave;
         idx++;
       }
@@ -214,7 +250,13 @@ export class Hero3DVisualizer {
     this._isDestroyed = true;
     if (this.animFrameId) {
       cancelAnimationFrame(this.animFrameId);
+      this.animFrameId = null;
     }
+    if (this._observer) {
+      this._observer.disconnect();
+      this._observer = null;
+    }
+    document.removeEventListener('visibilitychange', this._onVisibilityChange);
     window.removeEventListener('mousemove', this._onMouseMove);
     window.removeEventListener('scroll', this._onScroll);
     const vp = document.getElementById('saas_main_viewport');

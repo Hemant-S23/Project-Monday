@@ -1354,10 +1354,28 @@ class App {
     }
 
     if (data.asset === this.currentAsset) {
-      this.ui.updateTicker(data);
-      if (this.ui.orderState && data.price) {
-        this.ui.orderState.entryPrice = data.price;
-        this.ui.refreshDerivativesOrderDesk();
+      // Throttle ticker & order-desk DOM updates to ~200ms while preserving latest tick
+      this._latestCurrentAssetTick = data;
+      if (!this._tickerRenderScheduled) {
+        const elapsedTicker = Date.now() - (this._lastTickerRenderAt || 0);
+        const tickerDelay = elapsedTicker >= 200 ? 0 : (200 - elapsedTicker);
+        this._tickerRenderScheduled = true;
+        const flushTickerUI = () => {
+          this._tickerRenderScheduled = false;
+          this._lastTickerRenderAt = Date.now();
+          const latest = this._latestCurrentAssetTick;
+          if (!latest || latest.asset !== this.currentAsset) return;
+          this.ui.updateTicker(latest);
+          if (this.ui.orderState && latest.price) {
+            this.ui.orderState.entryPrice = latest.price;
+            this.ui.refreshDerivativesOrderDesk();
+          }
+        };
+        if (tickerDelay === 0) {
+          flushTickerUI();
+        } else {
+          setTimeout(flushTickerUI, tickerDelay);
+        }
       }
     }
 

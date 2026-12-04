@@ -27,9 +27,11 @@ import {
   normalizeCandle,
   applyLiveTickToCandles,
   resolveFillWithinCandle,
-  assertPriceWithinCandle
+  assertPriceWithinCandle,
+  validateLiveTickForExecution
 } from '../js/engine/marketStateEngine.js';
 import { PaperTrader } from '../js/paperTrading/paperTrader.js';
+import { CryptoAdapter } from '../js/adapters/cryptoAdapter.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -325,6 +327,136 @@ await check('6.1 Static SSOT & Invariant checks across chartManager, cryptoAdapt
   assert.ok(cloudDaemonSrc.includes('assertPriceWithinCandle'), 'Cloud daemon must enforce assertPriceWithinCandle');
   assert.ok(cloudDaemonSrc.includes('toEpochMs(c.time) >= openedAt'), 'Cloud daemon must ignore pre-open candle wicks');
   assert.ok(cloudDaemonSrc.includes('exitTimestampMs = toEpochMs(c.time)'), 'Cloud daemon must stamp candle close hits at exact candle time');
+});
+
+// ---------------------------------------------------------------------------
+// 7. Mark-Price Flicker, Spike Shield & Anti-Overwrite Guarantees
+// ---------------------------------------------------------------------------
+await check('7.1 PaperTrader Spike Shield blocks unconfirmed half-second flash glitches from firing SL/TP', () => {
+  localStorage.clear();
+  const pt = new PaperTrader(5000, 'audit-user');
+  const openTs = Date.parse('2026-12-04T08:30:00.000Z');
+  const solCandles = [];
+  applyLiveTickToCandles(solCandles, 67.88, openTs, '5M');
+  pt.setCandleProvider(() => solCandles[solCandles.length - 1]);
+  pt.setTickProvider(() => solCandles[solCandles.length - 1].close);
+
+  const pos = pt.executePaperTrade({
+    asset: 'SOL',
+    market: 'Crypto',
+    direction: 'SHORT',
+    entry: 67.88,
+    livePrice: 67.88,
+    stopLoss: 68.75,
+    target: 66.1463,
+    riskAmountUSD: 100,
+    openedAt: openTs,
+    activeCandle: solCandles[0]
+  });
+  assert.ok(pos);
+
+  // Market drops cleanly to $66.46 over 1 minute -> triggers +1R BE Lock moving SL to ~$67.7985
+  const tMark = openTs + 60_000;
+  applyLiveTickToCandles(solCandles, 66.46, tMark, '5M');
+  pt.updateLivePositions({ SOL: 66.46 }, tMark);
+  assert.equal(pt.openPositions.length, 1);
+  assert.equal(pt.openPositions[0].currentPrice, 66.46);
+  assert.ok(pt.openPositions[0].stopLoss < 67.85, 'Position should lock BE stop below glitch peak 67.85');
+
+  // Sudden half-second phantom flicker up to $67.85 (> SL 67.7985, +2.09% in 400ms!) then right back to $66.45
+  const tGlitch = tMark + 400;
+  const closedOnGlitch = pt.updateLivePositions({ SOL: 67.85 }, tGlitch);
+  assert.equal(closedOnGlitch.length, 0, 'Unconfirmed single-tick flash glitch must NEVER trigger SL');
+  assert.equal(pt.openPositions.length, 1);
+  assert.equal(pt.openPositions[0].currentPrice, 66.46, 'Mark price must stay steady at 66.46 during quarantined spike');
+
+  // Next tick 400ms later returns to real price $66.45
+  pt.updateLivePositions({ SOL: 66.45 }, tGlitch + 400);
+  assert.equal(pt.openPositions.length, 1);
+  assert.equal(pt.openPositions[0].currentPrice, 66.45);
+});
+
+await check('7.2 Genuine multi-tick rapid breakout confirms on second tick and executes cleanly inside candle bounds', () => {
+  localStorage.clear();
+  const pt = new PaperTrader(5000, 'audit-user');
+  const openTs = Date.parse('2026-12-04T08:40:00.000Z');
+  const solCandles = [];
+  applyLiveTickToCandles(solCandles, 66.80, openTs, '5M');
+  pt.setCandleProvider(() => solCandles[solCandles.length - 1]);
+  pt.setTickProvider(() => solCandles[solCandles.length - 1].close);
+
+  pt.executePaperTrade({
+    asset: 'SOL',
+    market: 'Crypto',
+    direction: 'SHORT',
+    entry: 66.80,
+    livePrice: 66.80,
+    stopLoss: 67.50,
+    target: 65.40,
+    riskAmountUSD: 100,
+    openedAt: openTs,
+    activeCandle: solCandles[0]
+  });
+
+  // Two genuine rapid ticks above SL 67.50 (300ms apart -> +1.12% then confirmed)
+  const t1 = openTs + 500;
+  pt.updateLivePositions({ SOL: 67.55 }, t1);
+  assert.equal(pt.openPositions.length, 1, 'First rapid tick awaits instant confirmation');
+
+  const t2 = t1 + 300;
+  const closed = pt.updateLivePositions({ SOL: 67.58 }, t2);
+  assert.equal(closed.length, 1, 'Second confirming tick must execute SL immediately');
+  const activeBar = solCandles[solCandles.length - 1];
+  assert.ok(closed[0].price >= activeBar.low && closed[0].price <= activeBar.high, 'Confirmed exit must stay within candle bounds');
+});
+
+await check('7.3 CryptoAdapter REST refreshCandles never overwrites live WS Mark Price or active WS candle', async () => {
+  const adapter = new CryptoAdapter();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const bucketSec = nowSec - (nowSec % 300);
+
+  // Seed live WS tick on SOL at $66.46
+  adapter.isWsConnected = true;
+  adapter.cache.SOL.price = 66.46;
+  adapter.cache.SOL.isLivePrice = true;
+  adapter.cache.SOL.lastWsTsMs = bucketSec * 1000 + 25_000;
+  adapter.cache.SOL.lastPriceTsMs = adapter.cache.SOL.lastWsTsMs;
+  adapter.cache.SOL.lastPriceSource = 'ws';
+  adapter.cache.SOL['5M'] = [{
+    time: bucketSec * 1000,
+    open: 66.90,
+    high: 66.95,
+    low: 66.43,
+    close: 66.46,
+    volume: 100
+  }];
+
+  // Stub CDN-lagging Coinbase REST /candles returning stale close $67.43
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => [
+      [bucketSec, 67.20, 67.55, 67.30, 67.43, 50],
+      [bucketSec - 300, 67.10, 67.60, 67.40, 67.30, 90]
+    ]
+  });
+
+  try {
+    await adapter.refreshCandles('SOL', '5M');
+    assert.equal(adapter.getCurrentPrice('SOL'), 66.46, 'REST candle close ($67.43) must NEVER overwrite live WS Mark Price ($66.46)');
+    const latestBar = adapter.getActiveCandle('SOL', '5M');
+    assert.equal(latestBar.close, 66.46, 'Active 5M candle close must preserve live WS tick');
+    assert.equal(latestBar.low, 66.43, 'Active 5M candle low must preserve live WS wick');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Verify minor browser-vs-exchange clock skew tolerance in validateLiveTickForExecution
+  const guardMap = new Map();
+  const clientNow = Date.now();
+  assert.equal(validateLiveTickForExecution(guardMap, 'SOL', 66.46, clientNow).accepted, true);
+  assert.equal(validateLiveTickForExecution(guardMap, 'SOL', 66.44, clientNow - 1200).accepted, true, 'Minor clock skew (<5s) must never drop live WS ticks');
+  assert.equal(validateLiveTickForExecution(guardMap, 'SOL', 66.90, clientNow - 10_000).accepted, false, 'Genuinely stale (>5s) replay must still be rejected');
 });
 
 console.log(`\n=== AUDIT SUMMARY: ${passed} checks passed ===`);

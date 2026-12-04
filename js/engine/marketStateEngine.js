@@ -166,3 +166,72 @@ export function assertPriceWithinCandle(activeCandle, executedPrice, context = '
   }
   return { ok: true, checkedCandle: true, low, high, candleTimeMs: toEpochMs(activeCandle.time) };
 }
+
+/**
+ * ABNORMAL FLASH-SPIKE & STALE-TICK EXECUTION SHIELD:
+ * 1. Rejects out-of-order ticks older than the latest accepted exchange timestamp.
+ * 2. Quarantines single-tick instantaneous jumps (> 1.0% inside < 2.5s) until confirmed
+ *    by the immediate follow-up tick, eliminating half-second glitch SL/TP triggers
+ *    while filling genuine fast breakouts/crashes within one confirming tick.
+ */
+export function validateLiveTickForExecution(stateMap, asset, rawPrice, timestampMs = Date.now(), options = {}) {
+  const price = Number(rawPrice);
+  const tsMs = toEpochMs(timestampMs);
+  if (!Number.isFinite(price) || price <= 0) {
+    return { accepted: false, reason: 'INVALID_PRICE', price: 0 };
+  }
+  if (!stateMap || !asset) {
+    return { accepted: true, price, tsMs };
+  }
+
+  const maxJumpPct = Number(options.maxInstantJumpPct || 0.01);
+  const instantWindowMs = Number(options.instantWindowMs || 2500);
+  const confirmTolerancePct = Number(options.confirmTolerancePct || 0.008);
+
+  const key = String(asset).toUpperCase();
+  const prev = stateMap instanceof Map ? stateMap.get(key) : stateMap[key];
+
+  if (!prev || !(prev.price > 0)) {
+    const nextState = { price, tsMs, pendingSpike: null };
+    if (stateMap instanceof Map) stateMap.set(key, nextState);
+    else stateMap[key] = nextState;
+    return { accepted: true, price, tsMs, initialized: true };
+  }
+
+  // Reject genuinely stale out-of-order replays (> 5s older to tolerate minor client-vs-exchange clock skew)
+  if (tsMs < (prev.tsMs - 5000)) {
+    return { accepted: false, reason: 'STALE_OUT_OF_ORDER_TICK', price: prev.price, tsMs: prev.tsMs };
+  }
+
+  const effectiveTsMs = Math.max(tsMs, prev.tsMs);
+  const dt = Math.max(0, effectiveTsMs - prev.tsMs);
+  const relJump = Math.abs(price - prev.price) / prev.price;
+
+  if (relJump > maxJumpPct && dt < instantWindowMs) {
+    const pending = prev.pendingSpike;
+    if (pending && (effectiveTsMs - pending.tsMs) <= 3000) {
+      const sameDirection =
+        (pending.price > prev.price && price > prev.price) ||
+        (pending.price < prev.price && price < prev.price);
+      const nearPending = Math.abs(price - pending.price) / pending.price <= confirmTolerancePct;
+      if (sameDirection && (nearPending || relJump > maxJumpPct)) {
+        const confirmedState = { price, tsMs: effectiveTsMs, pendingSpike: null };
+        if (stateMap instanceof Map) stateMap.set(key, confirmedState);
+        else stateMap[key] = confirmedState;
+        return { accepted: true, confirmedSpike: true, price, tsMs: effectiveTsMs };
+      }
+    }
+    prev.pendingSpike = { price, tsMs: effectiveTsMs };
+    return {
+      accepted: false,
+      reason: `FLASH_SPIKE_SHIELD (${key}: ${prev.price} -> ${price} in ${dt}ms)`,
+      price: prev.price,
+      tsMs: prev.tsMs
+    };
+  }
+
+  const updatedState = { price, tsMs: effectiveTsMs, pendingSpike: null };
+  if (stateMap instanceof Map) stateMap.set(key, updatedState);
+  else stateMap[key] = updatedState;
+  return { accepted: true, price, tsMs: effectiveTsMs };
+}

@@ -750,6 +750,11 @@ class App {
           const notional = +(entryP * posSz).toFixed(2);
           const entryFee = +(notional * 0.0005).toFixed(2);
 
+          const liveInsertP = (this.cryptoAdapter && !this.cryptoAdapter.isAssetSynthetic?.(trade.asset) && this.cryptoAdapter.hasLivePrice?.(trade.asset))
+            ? Number(this.cryptoAdapter.getCurrentPrice(trade.asset) || 0)
+            : 0;
+          const initMarkP = liveInsertP > 0 ? liveInsertP : entryP;
+
           const newPos = {
             id: trade.id,
             market: trade.market || 'Crypto',
@@ -768,7 +773,7 @@ class App {
             entryFeeUSD: entryFee,
             estExitFeeUSD: entryFee,
             status: 'OPEN',
-            currentPrice: entryP,
+            currentPrice: initMarkP,
             unrealizedPnlUSD: 0,
             unrealizedGrossPnlUSD: 0,
             unrealizedR: 0,
@@ -778,6 +783,10 @@ class App {
           };
 
           this.paperTrader.openPositions.unshift(newPos);
+          if (liveInsertP > 0) {
+            const tickTs = this.cryptoAdapter?.getLastTickTimestamp?.(trade.asset) || Date.now();
+            this.paperTrader.updateLivePositions({ [trade.asset]: liveInsertP }, tickTs);
+          }
           this.ui.updateOpenPositions(this.paperTrader.openPositions);
           this.ui.updateHeaderAccountHUD(this.paperTrader.getLiveEquity());
 
@@ -1007,6 +1016,8 @@ class App {
       // Discard all local ghost positions. Supabase Cloud is Single Source of Truth.
       const settings = this.getAutoPilotSettings ? this.getAutoPilotSettings() : {};
       const maxAllowed = Number(settings.maxTrades) || 10;
+      const prevOpenMap = new Map((this.paperTrader.openPositions || []).map(p => [String(p.id), p]));
+      const liveHydratePrices = {};
       const newOpenPositions = [];
       const seenOpenAssets = new Set();
       const overflowOpenIdsToDelete = [];
@@ -1038,6 +1049,17 @@ class App {
         const notional = +(entryP * posSz).toFixed(2);
         const entryFee = +(notional * 0.0005).toFixed(2);
 
+        const prevPos = prevOpenMap.get(String(ct.id));
+        const liveAdapterP = (this.cryptoAdapter && !this.cryptoAdapter.isAssetSynthetic?.(ct.asset) && this.cryptoAdapter.hasLivePrice?.(ct.asset))
+          ? Number(this.cryptoAdapter.getCurrentPrice(ct.asset) || 0)
+          : 0;
+        const preservedMarkP = liveAdapterP > 0
+          ? liveAdapterP
+          : (prevPos && prevPos.currentPrice > 0 ? prevPos.currentPrice : entryP);
+        if (liveAdapterP > 0) {
+          liveHydratePrices[ct.asset] = liveAdapterP;
+        }
+
         newOpenPositions.push({
           id: ct.id,
           market: ct.market || 'Crypto',
@@ -1059,16 +1081,21 @@ class App {
           entryFeeUSD: entryFee,
           estExitFeeUSD: entryFee,
           status: 'OPEN',
-          currentPrice: entryP,
-          unrealizedPnlUSD: 0,
-          unrealizedGrossPnlUSD: 0,
-          unrealizedR: 0,
-          roePercent: 0,
-          feesUSD: +(entryFee * 2 * 1.18).toFixed(2),
+          currentPrice: preservedMarkP,
+          unrealizedPnlUSD: prevPos ? Number(prevPos.unrealizedPnlUSD || 0) : 0,
+          unrealizedGrossPnlUSD: prevPos ? Number(prevPos.unrealizedGrossPnlUSD || 0) : 0,
+          unrealizedR: prevPos ? Number(prevPos.unrealizedR || 0) : 0,
+          roePercent: prevPos ? Number(prevPos.roePercent || 0) : 0,
+          feesUSD: prevPos && prevPos.feesUSD ? prevPos.feesUSD : +(entryFee * 2 * 1.18).toFixed(2),
           openedAt: new Date(ct.created_at).getTime()
         });
       }
       this.paperTrader.openPositions = newOpenPositions;
+      if (Object.keys(liveHydratePrices).length > 0) {
+        const firstAsset = Object.keys(liveHydratePrices)[0];
+        const syncTs = this.cryptoAdapter?.getLastTickTimestamp?.(firstAsset) || Date.now();
+        this.paperTrader.updateLivePositions(liveHydratePrices, syncTs);
+      }
 
       // 2. Authoritative Cloud-First Hydration for Closed Trades Ledger
       const newClosedTrades = [];
@@ -1413,24 +1440,11 @@ class App {
       }
     }
 
-    // Check open positions for target or stop hit dynamically across all traded assets
-    const isRelevantPositionTick = data.asset === this.currentAsset ||
-      this.paperTrader.openPositions.some(pos => pos.asset === data.asset);
+    // Check open positions strictly on the ticking asset's verified live exchange tick
+    const isOpenPositionAsset = this.paperTrader.openPositions.some(pos => pos.asset === data.asset);
 
-    if (isRelevantPositionTick) {
-      const currentPrices = {};
-      this.paperTrader.openPositions.forEach(pos => {
-        const isLive = !this.cryptoAdapter.isAssetSynthetic?.(pos.asset) && this.cryptoAdapter.hasLivePrice?.(pos.asset);
-        const price = isLive ? this.cryptoAdapter.getCurrentPrice(pos.asset) : 0;
-        if (price > 0) currentPrices[pos.asset] = price;
-      });
-
-      const activeAdapter = this.getActiveAdapter();
-      if (activeAdapter && !activeAdapter.isAssetSynthetic?.(this.currentAsset) && activeAdapter.hasLivePrice?.(this.currentAsset)) {
-        const curLive = activeAdapter.getCurrentPrice(this.currentAsset);
-        if (curLive > 0) currentPrices[this.currentAsset] = curLive;
-      }
-
+    if (isOpenPositionAsset && isGenuineTick && data.price > 0) {
+      const currentPrices = { [data.asset]: Number(data.price) };
       const closedTrades = this.paperTrader.updateLivePositions(currentPrices, data.timestamp || Date.now());
       // Persist any newly activated +1R Breakeven Stop Locks to Cloud immediately
       this.paperTrader.openPositions.forEach(pos => {

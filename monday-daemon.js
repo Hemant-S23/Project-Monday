@@ -59,7 +59,7 @@ import { StrategyEngine } from './js/engine/strategyEngine.js';
 import { NewsContextEngine } from './js/engine/newsContextEngine.js';
 import { PaperTrader } from './js/paperTrading/paperTrader.js';
 import { DerivativesEngine } from './js/engine/derivativesEngine.js';
-import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle } from './js/engine/marketStateEngine.js';
+import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution } from './js/engine/marketStateEngine.js';
 
 // Supabase Configuration
 const SUPABASE_URL = 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
@@ -84,6 +84,8 @@ class MondayAutoPilotDaemon {
     ];
 
     this.livePrices = {};
+    this.livePriceMeta = {};
+    this._tickSpikeGuard = new Map();
     this.candleCache = {};
     this.cooldowns = new Map();
     this.exhaustedSetups = new Map();
@@ -471,7 +473,19 @@ class MondayAutoPilotDaemon {
             const price = parseFloat(data.price);
             if (!isNaN(price) && price > 0) {
               const tickTsMs = data.time ? toEpochMs(data.time) : Date.now();
+              const seq = Number(data.sequence || 0);
+              const meta = this.livePriceMeta[asset];
+              if (meta) {
+                if (seq > 0 && meta.seq && seq <= meta.seq) return;
+                if (meta.tsMs && tickTsMs < (meta.tsMs - 50)) return;
+              }
+              const spikeCheck = validateLiveTickForExecution(this._tickSpikeGuard, asset, price, tickTsMs);
+              if (!spikeCheck.accepted) {
+                this.log(`🛡️ [SpikeShield] Quarantined unconfirmed print on ${asset}: ${spikeCheck.reason}`, 'WARN');
+                return;
+              }
               this.livePrices[asset] = price;
+              this.livePriceMeta[asset] = { tsMs: tickTsMs, seq: seq || (meta?.seq || 0), source: 'ws' };
               this.updateActiveCandles(asset, price, tickTsMs);
               // INSTANT SUB-SECOND SL/TP EXECUTION WITH ACTIVE CANDLE INVARIANT:
               this.checkInstantPositionHit(asset, price, tickTsMs);
@@ -588,7 +602,18 @@ class MondayAutoPilotDaemon {
           const p = parseFloat(data.price);
           if (!isNaN(p) && p > 0) {
             const tsMs = data.time ? toEpochMs(data.time) : Date.now();
+            const meta = this.livePriceMeta[pos.asset];
+            const hasFreshWs = this.isWsConnected && meta?.source === 'ws' && (Date.now() - meta.tsMs) < 8000;
+            if (hasFreshWs || (meta?.tsMs && tsMs < (meta.tsMs - 50))) {
+              continue;
+            }
+            const spikeCheck = validateLiveTickForExecution(this._tickSpikeGuard, pos.asset, p, tsMs);
+            if (!spikeCheck.accepted) {
+              this.log(`🛡️ [SpikeShield-REST] Quarantined unconfirmed REST print on ${pos.asset}: ${spikeCheck.reason}`, 'WARN');
+              continue;
+            }
             this.livePrices[pos.asset] = p;
+            this.livePriceMeta[pos.asset] = { tsMs, seq: meta?.seq || 0, source: 'rest' };
             this.updateActiveCandles(pos.asset, p, tsMs);
             this.checkInstantPositionHit(pos.asset, p, tsMs);
           }

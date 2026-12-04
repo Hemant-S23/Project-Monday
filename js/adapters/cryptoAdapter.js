@@ -1,6 +1,6 @@
 import { MarketAdapter } from './marketAdapter.js';
 import { isStablecoinAsset } from '../engine/signalEngine.js';
-import { toEpochMs, applyLiveTickToCandles, normalizeCandle } from '../engine/marketStateEngine.js';
+import { toEpochMs, applyLiveTickToCandles, normalizeCandle, validateLiveTickForExecution } from '../engine/marketStateEngine.js';
 
 /**
  * Crypto Adapter for Coinbase Exchange Public Feeds (Pure USD - Zero Tether)
@@ -83,6 +83,7 @@ export class CryptoAdapter extends MarketAdapter {
     this.isWsConnected = false;
     // Subscribe to all 36 product pairs simultaneously on Coinbase WebSocket
     this.activeSubscriptions = new Set(this.allMarkets.map(m => m.rawSymbol));
+    this._wsSpikeGuard = new Map();
     this.simulationTimer = null;
     this.pollingTimer = null;
   }
@@ -280,7 +281,8 @@ export class CryptoAdapter extends MarketAdapter {
     if (
       this.cache[asset]['5M'] &&
       this.cache[asset]['5M'].length > 0 &&
-      !this.cache[asset].syntheticFlags?.['5M']
+      !this.cache[asset].syntheticFlags?.['5M'] &&
+      (!this.cache[asset].isLivePrice || !(this.cache[asset].price > 0))
     ) {
       const closeP = this.cache[asset]['5M'][this.cache[asset]['5M'].length - 1].close;
       if (closeP > 0) {
@@ -313,16 +315,22 @@ export class CryptoAdapter extends MarketAdapter {
 
         if (this.cache[asset]) {
           const statsTs = Date.now();
-          if (last > 0) {
-            this.cache[asset].price = last;
-            this.cache[asset].isLivePrice = true;
+          const cache = this.cache[asset];
+          const hasFreshWs = this.isWsConnected && cache.lastWsTsMs && (statsTs - cache.lastWsTsMs) < 8000;
+          if (!hasFreshWs && last > 0 && (!cache.lastPriceTsMs || statsTs >= cache.lastPriceTsMs)) {
+            cache.price = last;
+            cache.isLivePrice = true;
+            cache.lastPriceTsMs = statsTs;
+            cache.lastPriceSource = 'rest-stats';
+            cache.lastUpdate = statsTs;
             this.updateLatestCandle(asset, last, statsTs);
           }
-          this.cache[asset].high24h = high > 0 ? high : (last * 1.02);
-          this.cache[asset].low24h = low > 0 ? low : (last * 0.98);
-          this.cache[asset].changePercent = changePercent;
-          this.cache[asset].volume = volume;
-          this.cache[asset].lastUpdate = statsTs;
+          if (!hasFreshWs) {
+            cache.high24h = high > 0 ? high : (last * 1.02);
+            cache.low24h = low > 0 ? low : (last * 0.98);
+            cache.changePercent = changePercent;
+            cache.volume = volume;
+          }
         }
       }
     } catch (err) {
@@ -361,12 +369,36 @@ export class CryptoAdapter extends MarketAdapter {
         .filter(Boolean)
         .sort((a, b) => a.time - b.time); // Sort chronologically in UTC ms
 
+      const prevArr = this.cache[asset]?.[timeframe];
+      const prevLast = Array.isArray(prevArr) && prevArr.length > 0 ? { ...prevArr[prevArr.length - 1] } : null;
+      const wasReal = !this.cache[asset]?.syntheticFlags?.[timeframe];
+
+      if (wasReal && prevLast && candles.length > 0) {
+        const restLast = candles[candles.length - 1];
+        if (prevLast.time > restLast.time) {
+          candles.push(prevLast);
+        } else if (prevLast.time === restLast.time) {
+          restLast.high = Math.max(restLast.high, prevLast.high);
+          restLast.low = Math.min(restLast.low, prevLast.low);
+          if (this.cache[asset]?.isLivePrice && this.cache[asset]?.price > 0) {
+            const curLive = this.cache[asset].price;
+            restLast.close = curLive;
+            restLast.high = Math.max(restLast.high, curLive);
+            restLast.low = Math.min(restLast.low, curLive);
+          }
+        }
+      }
+
       this.cache[asset][timeframe] = candles;
       if (!this.cache[asset].syntheticFlags) this.cache[asset].syntheticFlags = {};
       this.cache[asset].syntheticFlags[timeframe] = false;
-      if (candles.length > 0) {
-        this.cache[asset].price = candles[candles.length - 1].close;
+      // CRITICAL: Never overwrite an active live WebSocket/ticker mark price with CDN-cached REST candle close!
+      if (candles.length > 0 && (!this.cache[asset].isLivePrice || !(this.cache[asset].price > 0))) {
+        const fallbackClose = candles[candles.length - 1].close;
+        this.cache[asset].price = fallbackClose;
         this.cache[asset].isLivePrice = true;
+        this.cache[asset].lastPriceTsMs = candles[candles.length - 1].time;
+        this.cache[asset].lastPriceSource = 'rest-candle-seed';
       }
       return candles;
     } catch (err) {
@@ -440,6 +472,20 @@ export class CryptoAdapter extends MarketAdapter {
             const price = parseFloat(msg.price);
             if (!Number.isFinite(price) || price <= 0) return;
             const tickTsMs = msg.time ? toEpochMs(msg.time) : Date.now();
+            const seq = Number(msg.sequence || 0);
+
+            const existing = this.cache[asset];
+            if (existing) {
+              if (seq > 0 && existing.lastWsSeq && seq <= existing.lastWsSeq) return;
+              if (existing.lastWsTsMs && tickTsMs < (existing.lastWsTsMs - 50)) return;
+            }
+
+            const tickCheck = validateLiveTickForExecution(this._wsSpikeGuard, asset, price, tickTsMs);
+            if (!tickCheck.accepted) {
+              console.warn(`[CryptoAdapter] Tick quarantined: ${tickCheck.reason}`);
+              return;
+            }
+
             const open24h = parseFloat(msg.open_24h || msg.price);
             const high24h = parseFloat(msg.high_24h || price);
             const low24h = parseFloat(msg.low_24h || price);
@@ -456,6 +502,10 @@ export class CryptoAdapter extends MarketAdapter {
                 volume,
                 '1H': [],
                 '5M': [],
+                lastWsSeq: seq,
+                lastWsTsMs: tickTsMs,
+                lastPriceTsMs: tickTsMs,
+                lastPriceSource: 'ws',
                 lastUpdate: tickTsMs
               };
             } else {
@@ -465,6 +515,10 @@ export class CryptoAdapter extends MarketAdapter {
               this.cache[asset].low24h = low24h;
               this.cache[asset].changePercent = changePercent;
               this.cache[asset].volume = volume;
+              if (seq > 0) this.cache[asset].lastWsSeq = seq;
+              this.cache[asset].lastWsTsMs = tickTsMs;
+              this.cache[asset].lastPriceTsMs = tickTsMs;
+              this.cache[asset].lastPriceSource = 'ws';
               this.cache[asset].lastUpdate = tickTsMs;
             }
             this.updateLatestCandle(asset, price, tickTsMs);
@@ -614,6 +668,10 @@ export class CryptoAdapter extends MarketAdapter {
     if (this.cache[asset]?.isLivePrice && this.cache[asset]?.price > 0) return this.cache[asset].price;
     const meta = this.marketMap ? this.marketMap.get(asset) : this.allMarkets.find(m => m.baseAsset === asset);
     return (meta?.isLivePrice && meta?.price > 0) ? meta.price : 0;
+  }
+
+  getLastTickTimestamp(asset) {
+    return this.cache[asset]?.lastPriceTsMs || this.cache[asset]?.lastWsTsMs || this.cache[asset]?.lastUpdate || Date.now();
   }
 
   getSnapshot(asset) {

@@ -3,7 +3,7 @@
  * Manages virtual account, active positions, automated journal recording,
  * and comprehensive performance analytics (Win Rate, Total R, Profit Factor, Drawdown).
  */
-import { toEpochMs, applyLiveTickToCandles, resolveFillWithinCandle, assertPriceWithinCandle } from '../engine/marketStateEngine.js';
+import { toEpochMs, applyLiveTickToCandles, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution } from '../engine/marketStateEngine.js';
 
 // Delta Exchange Futures Fee Matrix (Standard Tier-1 Derivatives)
 export const DELTA_FEE_RATES = {
@@ -22,6 +22,7 @@ export class PaperTrader {
     this.onTradeCloseCallback = null;
     this.candleProvider = null;
     this.tickProvider = null;
+    this._liveTickGuard = new Map();
   }
 
   setCandleProvider(providerFn) {
@@ -205,6 +206,13 @@ export class PaperTrader {
     };
 
     this.openPositions.push(newPosition);
+    if (this._liveTickGuard && verifiedEntry > 0) {
+      this._liveTickGuard.set(String(asset).toUpperCase(), {
+        price: verifiedEntry,
+        tsMs: openedAtMs,
+        pendingSpike: null
+      });
+    }
     this.save();
     return newPosition;
   }
@@ -214,9 +222,16 @@ export class PaperTrader {
     const tickTsMs = toEpochMs(timestampMs);
 
     this.openPositions.forEach(pos => {
-      const livePrice = Number(currentPrices[pos.asset]);
-      if (!livePrice || !isFinite(livePrice) || livePrice <= 0) return;
-      if (pos.entry > 0 && (livePrice > pos.entry * 3 || livePrice < pos.entry * 0.25)) return;
+      const rawLivePrice = Number(currentPrices[pos.asset]);
+      if (!rawLivePrice || !isFinite(rawLivePrice) || rawLivePrice <= 0) return;
+      if (pos.entry > 0 && (rawLivePrice > pos.entry * 3 || rawLivePrice < pos.entry * 0.25)) return;
+
+      const tickGuard = validateLiveTickForExecution(this._liveTickGuard, pos.asset, rawLivePrice, tickTsMs);
+      if (!tickGuard.accepted) {
+        console.warn(`[PaperTrader] 🛡️ ${tickGuard.reason} — preserving Mark Price $${pos.currentPrice || tickGuard.price}`);
+        return;
+      }
+      const livePrice = tickGuard.price;
 
       const activeCandle = this.candleProvider ? this.candleProvider(pos.asset, '5M') : null;
       if (activeCandle) {

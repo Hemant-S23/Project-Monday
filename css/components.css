@@ -778,6 +778,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
   padding: 5px 12px;
   background: rgba(13, 19, 33, 0.85);
   backdrop-filter: blur(8px);
@@ -785,7 +787,9 @@
   z-index: 5;
   font-family: var(--font-mono);
   font-size: 0.75rem;
-  height: 32px;
+  min-height: 32px;
+  height: auto;
+  flex-shrink: 0;
   box-sizing: border-box;
 }
 
@@ -906,9 +910,9 @@
 }
 
 .lw-canvas-container {
-  flex: 1;
+  flex: 1 1 0%;
+  min-height: 0;
   width: 100%;
-  height: 100%;
   position: relative;
 }
 

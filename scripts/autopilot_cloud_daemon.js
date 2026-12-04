@@ -188,12 +188,13 @@ async function main() {
     const posSize = Number(pos.position_size) || computePositionSize(riskUSD, settings.leverage, entry).posSize;
     const initRiskDist = initSl > 0 ? Math.abs(entry - initSl) : 0;
 
-    // Only inspect 5M candles whose close window overlaps at or after openedAt
-    const relevantCandles = market.candles.filter(c => (c.time + 300000) > openedAt);
+    // Only inspect 5M candles started strictly AT or AFTER openedAt (never pre-entry phantom wicks)
+    const relevantCandles = market.candles.filter(c => toEpochMs(c.time) >= openedAt);
     let exitResult = null;
     let exitPrice = null;
     let exitReason = null;
     let exitCandle = null;
+    let exitTimestampMs = null;
 
     for (const c of relevantCandles) {
       const hitSL = isLong ? (c.low <= sl) : (c.high >= sl);
@@ -203,6 +204,7 @@ async function main() {
         exitPrice = resolveFillWithinCandle(sl, c.open, c);
         exitReason = breakEvenLocked ? 'BREAKEVEN_LOCK' : 'STOP_LOSS';
         exitCandle = c;
+        exitTimestampMs = toEpochMs(c.time);
         break;
       }
       if (hitTP) {
@@ -210,6 +212,7 @@ async function main() {
         exitPrice = resolveFillWithinCandle(tp, c.open, c);
         exitReason = 'TAKE_PROFIT';
         exitCandle = c;
+        exitTimestampMs = toEpochMs(c.time);
         break;
       }
       if (!breakEvenLocked && initRiskDist > 0 && entry > 0) {
@@ -235,11 +238,13 @@ async function main() {
         exitPrice = resolveFillWithinCandle(sl, market.price, market.latestCandle);
         exitReason = breakEvenLocked ? 'BREAKEVEN_LOCK' : 'STOP_LOSS';
         exitCandle = market.latestCandle;
+        exitTimestampMs = Date.now();
       } else if (isLong ? (market.price >= tp) : (market.price <= tp)) {
         exitResult = 'WIN';
         exitPrice = resolveFillWithinCandle(tp, market.price, market.latestCandle);
         exitReason = 'TAKE_PROFIT';
         exitCandle = market.latestCandle;
+        exitTimestampMs = Date.now();
       } else if (!breakEvenLocked && initRiskDist > 0 && entry > 0) {
         const reachedOneR = isLong ? (market.price >= entry + initRiskDist) : (market.price <= entry - initRiskDist);
         if (reachedOneR) {
@@ -279,7 +284,7 @@ async function main() {
     }
 
     if (exitResult) {
-      const now = Date.now();
+      const now = exitTimestampMs && exitTimestampMs >= openedAt ? exitTimestampMs : Date.now();
       const priceDelta = isLong ? (exitPrice - entry) : (entry - exitPrice);
       const grossPnl = +(priceDelta * posSize).toFixed(2);
       const entryNotional = +(entry * posSize).toFixed(2);

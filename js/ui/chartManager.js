@@ -94,8 +94,13 @@ export class ChartManager {
     }
 
     this.destroyLightweightChart();
-    // Unified SSOT Canvas Chart Engine: reads the exact same Coinbase tick & candle stream as PaperTrader
-    this.renderLightweightChart();
+    if (this.currentMarket === 'Crypto') {
+      // Restore full TradingView Advanced Chart Widget (tools, indicators, Fib, zoom, IST)
+      // synced cleanly to Coinbase Spot USD symbols matching CryptoAdapter & PaperTrader SSOT.
+      this.renderTradingViewWidget();
+    } else {
+      this.renderLightweightChart();
+    }
   }
 
   setTheme(_theme) {
@@ -172,7 +177,7 @@ export class ChartManager {
       'BTC', 'ETH', 'SOL', 'DOGE', 'XRP', 'ADA', 'AVAX', 'LINK', 'NEAR', 
       'SUI', 'APT', 'DOT', 'MATIC', 'SHIB', 'LTC', 'BCH', 'UNI', 'ATOM', 
       'XLM', 'ALGO', 'FIL', 'ICP', 'AAVE', 'RENDER', 'INJ', 'TIA', 'OP', 
-      'ARB', 'PEPE', 'STRK', 'ZEC', 'CRV', 'MKR', 'FET', 'GRT'
+      'ARB', 'PEPE', 'STRK', 'ZEC', 'CRV', 'MKR', 'FET', 'GRT', 'KAS'
     ];
     let symbol = majorCoinbaseUsd.includes(cleanAsset)
       ? `COINBASE:${cleanAsset}USD`
@@ -348,14 +353,30 @@ export class ChartManager {
           style: window.LightweightCharts.LineStyle.Dashed
         }
       },
+      localization: {
+        timeFormatter: (ts) => new Date(ts * 1000).toLocaleString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        })
+      },
       timeScale: {
         borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)',
         timeVisible: true,
-        secondsVisible: false
+        secondsVisible: false,
+        tickMarkFormatter: (ts) => new Date(ts * 1000).toLocaleTimeString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        })
       },
       rightPriceScale: {
         borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)',
-        scaleMargins: { top: 0.12, bottom: 0.22 }
+        scaleMargins: { top: 0.10, bottom: 0.22 }
       }
     });
 
@@ -372,11 +393,15 @@ export class ChartManager {
       priceFormat: { type: 'price', precision: priceDecimals, minMove }
     });
 
-    // 2. Volume Histogram Series (overlay in lower section)
+    // 2. Volume Histogram Series (isolated bottom pane so bars never overlap candles)
     this.volumeSeries = chart.addHistogramSeries({
       priceFormat: { type: 'volume' },
-      priceScaleId: '',
-      scaleMargins: { top: 0.82, bottom: 0 }
+      priceScaleId: 'volume_overlay',
+      lastValueVisible: false,
+      priceLineVisible: false
+    });
+    chart.priceScale('volume_overlay').applyOptions({
+      scaleMargins: { top: 0.85, bottom: 0 }
     });
 
     // 3. 20 EMA Line Indicator
@@ -449,13 +474,15 @@ export class ChartManager {
     const emaData = [];
     let ema = candles[0].close;
 
+    let lastDec = 2;
     for (let i = 0; i < candles.length; i++) {
       const close = candles[i].close;
       ema = (close * k) + (ema * (1 - k));
+      lastDec = ema < 0.001 ? 6 : (ema < 0.1 ? 5 : (ema < 10 ? 4 : 2));
       if (i >= Math.min(period - 1, 5)) {
         emaData.push({
           time: candles[i].time,
-          value: +ema.toFixed(2)
+          value: +ema.toFixed(lastDec)
         });
       }
     }
@@ -511,7 +538,7 @@ export class ChartManager {
   updateLevelsOverlay(levels) {
     this.activeLevels = levels;
 
-    // Native Canvas Price Lines aligned to active SSOT chart series
+    // Native Canvas Price Lines: render strictly when an actual open position exists (never for 0-position developing setups)
     if (this.candleSeries && window.LightweightCharts) {
       if (this.entryPriceLine) {
         try { this.candleSeries.removePriceLine(this.entryPriceLine); } catch (e) {}
@@ -526,7 +553,11 @@ export class ChartManager {
         this.slPriceLine = null;
       }
 
-      if (levels && typeof levels.entry === 'number') {
+      if (!levels || levels.isOpenPosition !== true) {
+        return;
+      }
+
+      if (typeof levels.entry === 'number') {
         this.entryPriceLine = this.candleSeries.createPriceLine({
           price: levels.entry,
           color: '#38bdf8',

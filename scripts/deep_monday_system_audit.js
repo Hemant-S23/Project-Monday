@@ -300,11 +300,16 @@ await check('5.1 auditDowntimeTrades refuses synthetic candles and honors non-sy
 // ---------------------------------------------------------------------------
 // 6. Static Architectural Checks Across Modified Runtime Modules
 // ---------------------------------------------------------------------------
-await check('6.1 Static SSOT & Invariant checks across chartManager, cryptoAdapter, monday-daemon, autopilot_cloud_daemon', () => {
+await check('6.1 Static SSOT & Invariant checks across chartManager, cryptoAdapter, app, monday-daemon, autopilot_cloud_daemon', () => {
   const chartMgrSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/ui/chartManager.js'), 'utf8');
-  assert.equal(chartMgrSrc.includes('new TradingView.widget'), false, 'TradingView iframe widget must be eliminated from ChartManager');
-  assert.equal(chartMgrSrc.includes("if (this.currentMarket !== 'India') return;"), false, 'Crypto real-time ticks must not be blocked in ChartManager');
+  assert.ok(chartMgrSrc.includes('this.renderTradingViewWidget()'), 'Single-chart Crypto mode must restore TradingView Advanced Widget');
+  assert.ok(chartMgrSrc.includes("priceScale('volume_overlay')"), 'LightweightCharts fallback must isolate volume scaleMargins cleanly');
+  assert.ok(chartMgrSrc.includes("timeZone: 'Asia/Kolkata'"), 'LightweightCharts fallback must format axis in IST');
+  assert.ok(chartMgrSrc.includes('levels.isOpenPosition !== true'), 'Chart overlay lines must only render for open positions');
   assert.ok(chartMgrSrc.includes('toChartSeconds'), 'ChartManager must use canonical toChartSeconds');
+
+  const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
+  assert.ok(appSrc.includes('isOpenPosition: true'), 'app.js must restrict chart levels overlay to open positions');
 
   const daemonSrc = fs.readFileSync(path.join(ROOT_DIR, 'monday-daemon.js'), 'utf8');
   assert.ok(daemonSrc.includes('assertPriceWithinCandle'), 'monday-daemon.js must enforce assertPriceWithinCandle');
@@ -318,6 +323,8 @@ await check('6.1 Static SSOT & Invariant checks across chartManager, cryptoAdapt
   const cloudDaemonSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts/autopilot_cloud_daemon.js'), 'utf8');
   assert.ok(cloudDaemonSrc.includes('resolveFillWithinCandle'), 'Cloud daemon must resolve fills inside candle bounds');
   assert.ok(cloudDaemonSrc.includes('assertPriceWithinCandle'), 'Cloud daemon must enforce assertPriceWithinCandle');
+  assert.ok(cloudDaemonSrc.includes('toEpochMs(c.time) >= openedAt'), 'Cloud daemon must ignore pre-open candle wicks');
+  assert.ok(cloudDaemonSrc.includes('exitTimestampMs = toEpochMs(c.time)'), 'Cloud daemon must stamp candle close hits at exact candle time');
 });
 
 console.log(`\n=== AUDIT SUMMARY: ${passed} checks passed ===`);

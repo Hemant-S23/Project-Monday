@@ -1670,7 +1670,15 @@ class App {
     this.ui.updateStrategyState(strategyResult);
     this.ui.updateContextTelemetry({ historicalContext: histContext, eventRisk, sentiment, fundingData });
     this.ui.updateRiskParameters(riskParams);
-    this.chartManager.updateLevelsOverlay(riskParams);
+    const activeOpenPos = (this.paperTrader.openPositions || []).find(
+      p => (p.asset || '').toUpperCase() === targetAsset.toUpperCase()
+    );
+    this.chartManager.updateLevelsOverlay(activeOpenPos ? {
+      entry: activeOpenPos.entry,
+      stopLoss: activeOpenPos.stopLoss,
+      target: activeOpenPos.target,
+      isOpenPosition: true
+    } : null);
 
     // 6. Update Brain Context
     this.copilotBrain.updateContext({

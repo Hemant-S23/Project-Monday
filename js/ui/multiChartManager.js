@@ -1291,14 +1291,30 @@ export class MultiChartManager {
           style: window.LightweightCharts.LineStyle.Dashed
         }
       },
+      localization: {
+        timeFormatter: (ts) => new Date(ts * 1000).toLocaleString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        })
+      },
       timeScale: {
         borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)',
         timeVisible: true,
-        secondsVisible: false
+        secondsVisible: false,
+        tickMarkFormatter: (ts) => new Date(ts * 1000).toLocaleTimeString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        })
       },
       rightPriceScale: {
         borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)',
-        scaleMargins: { top: 0.12, bottom: 0.22 }
+        scaleMargins: { top: 0.10, bottom: 0.22 }
       }
     });
 
@@ -1314,11 +1330,15 @@ export class MultiChartManager {
       wickDownColor: '#f43f5e'
     });
 
-    // 2. Volume Series
+    // 2. Volume Series (isolated bottom strip)
     sc.volumeSeries = chart.addHistogramSeries({
       priceFormat: { type: 'volume' },
-      priceScaleId: '',
-      scaleMargins: { top: 0.82, bottom: 0 }
+      priceScaleId: 'volume_overlay',
+      lastValueVisible: false,
+      priceLineVisible: false
+    });
+    chart.priceScale('volume_overlay').applyOptions({
+      scaleMargins: { top: 0.85, bottom: 0 }
     });
 
     // 3. EMA 20

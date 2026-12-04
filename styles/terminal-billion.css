@@ -8918,16 +8918,33 @@ html, body {
   }
 
   .terminal-panel.active-mobile-panel,
-  #view_terminal #panel_chart.active-mobile-panel {
+  #view_terminal #panel_chart.active-mobile-panel,
+  #view_terminal #panel_copilot.active-mobile-panel {
     display: flex !important;
     flex-direction: column !important;
     flex: 1 1 0% !important;
     min-height: 0 !important;
+    min-width: 0 !important;
     height: 100% !important;
     width: 100% !important;
     max-width: 100% !important;
     box-sizing: border-box !important;
     overflow: hidden !important;
+  }
+
+  #view_terminal #panel_copilot.active-mobile-panel .chat-transcript {
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  #view_terminal #panel_copilot.active-mobile-panel .quick-chips-wrapper,
+  #view_terminal #panel_copilot.active-mobile-panel .chat-input-bar {
+    flex-shrink: 0 !important;
+    min-width: 0 !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
   }
 
   .terminal-panel.active-mobile-panel .panel-content {
@@ -9006,9 +9023,12 @@ html, body {
 
   #view_terminal #tv_chart_container .tradingview-widget-container,
   #view_terminal #tv_chart_container .tradingview-widget-container__widget,
-  #view_terminal #tv_chart_container iframe {
+  #view_terminal #tv_chart_container iframe,
+  #view_terminal #tv_chart_container .lw-chart-wrapper,
+  #view_terminal #tv_chart_container .lw-canvas-container {
     width: 100% !important;
     height: 100% !important;
+    min-height: 0 !important;
     pointer-events: auto !important;
     touch-action: none !important;
     overscroll-behavior: none !important;

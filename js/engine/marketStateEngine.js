@@ -1,0 +1,168 @@
+/**
+ * PROJECT MONDAY — SINGLE SOURCE OF TRUTH (SSOT) TICK, CANDLE & INVARIANT ENGINE
+ * Shared identically by Chart Rendering, CryptoAdapter, PaperTrader, and Monday Daemon.
+ * Eliminates feed divergence, synthetic ghost fills, and seconds/milliseconds/timezone drift.
+ */
+
+export const TIMEFRAME_INTERVAL_MS = {
+  '1M': 60 * 1000,
+  '3M': 3 * 60 * 1000,
+  '5M': 5 * 60 * 1000,
+  '15M': 15 * 60 * 1000,
+  '30M': 30 * 60 * 1000,
+  '1H': 60 * 60 * 1000,
+  '4H': 4 * 60 * 60 * 1000,
+  '1D': 24 * 60 * 60 * 1000
+};
+
+/**
+ * Normalizes any timestamp (Unix seconds, Unix ms, numeric string, or ISO-8601 UTC string)
+ * into strict integer UTC Epoch milliseconds (> 1e12 for modern dates).
+ */
+export function toEpochMs(input, fallbackMs = Date.now()) {
+  if (input === null || input === undefined || input === '') return Math.trunc(fallbackMs);
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input) || input <= 0) return Math.trunc(fallbackMs);
+    return input > 1e11 ? Math.trunc(input) : Math.trunc(input * 1000);
+  }
+  const str = String(input).trim();
+  if (/^\d+(\.\d+)?$/.test(str)) {
+    const num = Number(str);
+    if (!Number.isFinite(num) || num <= 0) return Math.trunc(fallbackMs);
+    return num > 1e11 ? Math.trunc(num) : Math.trunc(num * 1000);
+  }
+  const parsed = Date.parse(str);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : Math.trunc(fallbackMs);
+}
+
+/**
+ * Converts any timestamp to integer Unix seconds for TradingView Lightweight Charts.
+ */
+export function toChartSeconds(input) {
+  return Math.floor(toEpochMs(input) / 1000);
+}
+
+/**
+ * Resolves the canonical UTC bucket start in Epoch ms for a given timeframe.
+ */
+export function getCandleBucketStartMs(timestampMs, timeframe = '5M') {
+  const tfKey = String(timeframe || '5M').toUpperCase();
+  const intervalMs = TIMEFRAME_INTERVAL_MS[tfKey] || TIMEFRAME_INTERVAL_MS['5M'];
+  const tsMs = toEpochMs(timestampMs);
+  return Math.floor(tsMs / intervalMs) * intervalMs;
+}
+
+/**
+ * Normalizes raw candle OHLCV objects so `time` is strictly UTC Epoch ms and numbers are finite.
+ */
+export function normalizeCandle(candle) {
+  if (!candle) return null;
+  const time = toEpochMs(candle.time, 0);
+  const open = Number(candle.open);
+  const high = Number(candle.high);
+  const low = Number(candle.low);
+  const close = Number(candle.close);
+  if (!time || !Number.isFinite(open) || !Number.isFinite(high) || !Number.isFinite(low) || !Number.isFinite(close)) {
+    return null;
+  }
+  return {
+    time,
+    open,
+    high: Math.max(high, open, close),
+    low: Math.min(low, open, close),
+    close,
+    volume: Number(candle.volume || 0)
+  };
+}
+
+/**
+ * Atomically applies a live exchange tick to an asset's chronological candle array (UTC ms).
+ * Automatically rolls over to a new bar when crossing a 5M/1H bucket boundary so
+ * active candle High/Low/Close ALWAYS encompasses every live tick.
+ */
+export function applyLiveTickToCandles(candles, tickPrice, tickTimestampMs = Date.now(), timeframe = '5M', maxBars = 120) {
+  const price = Number(tickPrice);
+  if (!Number.isFinite(price) || price <= 0) return null;
+  const bucketStart = getCandleBucketStartMs(tickTimestampMs, timeframe);
+
+  if (!Array.isArray(candles)) return null;
+  const last = candles.length > 0 ? candles[candles.length - 1] : null;
+  const lastTime = last ? toEpochMs(last.time, 0) : 0;
+
+  if (!last || lastTime < bucketStart) {
+    const newBar = {
+      time: bucketStart,
+      open: price,
+      high: price,
+      low: price,
+      close: price,
+      volume: 0
+    };
+    candles.push(newBar);
+    if (candles.length > maxBars) candles.shift();
+    return newBar;
+  }
+
+  // Ensure stored bar time is canonical Epoch ms
+  if (last.time !== lastTime) last.time = lastTime;
+  if (price > last.high) last.high = price;
+  if (price < last.low) last.low = price;
+  last.close = price;
+  return last;
+}
+
+/**
+ * Resolves an actual exchange execution fill price inside a candle's [low, high] range.
+ * If a Stop/Target/Limit order was gapped over (e.g. candle opened past target), fills at the
+ * market tick / candle open inside [low, high] rather than fabricating a ghost price outside the bar.
+ */
+export function resolveFillWithinCandle(desiredPrice, liveTickOrOpen, activeCandle) {
+  const desired = Number(desiredPrice);
+  const fallback = Number(liveTickOrOpen);
+  if (!activeCandle) return Number.isFinite(fallback) && fallback > 0 ? fallback : desired;
+
+  const low = Number(activeCandle.low);
+  const high = Number(activeCandle.high);
+  if (!Number.isFinite(low) || !Number.isFinite(high)) {
+    return Number.isFinite(fallback) && fallback > 0 ? fallback : desired;
+  }
+
+  const eps = Math.max(high, 1) * 1e-9;
+  if (Number.isFinite(desired) && desired >= (low - eps) && desired <= (high + eps)) {
+    return Math.min(high, Math.max(low, desired));
+  }
+  if (Number.isFinite(fallback) && fallback >= (low - eps) && fallback <= (high + eps)) {
+    return Math.min(high, Math.max(low, fallback));
+  }
+  // If both fell outside due to stale bar or sudden tick, clamp strictly to the bar's closest edge
+  const ref = Number.isFinite(fallback) && fallback > 0 ? fallback : desired;
+  return ref > high ? high : low;
+}
+
+/**
+ * HARD RUNTIME INVARIANT GUARD:
+ * Verifies that executedPrice is finite, positive, and physically falls inside [activeCandle.low, activeCandle.high].
+ * Prevents corrupted ticks, cross-feed gaps, or synthetic ghost fills from hitting Passbook or Supabase.
+ */
+export function assertPriceWithinCandle(activeCandle, executedPrice, context = 'EXECUTION') {
+  const price = Number(executedPrice);
+  if (!Number.isFinite(price) || price <= 0) {
+    return { ok: false, reason: `[InvariantViolation:${context}] Invalid non-positive execution price: ${executedPrice}` };
+  }
+  if (!activeCandle) {
+    return { ok: true, checkedCandle: false };
+  }
+  const low = Number(activeCandle.low);
+  const high = Number(activeCandle.high);
+  if (!Number.isFinite(low) || !Number.isFinite(high) || low <= 0 || high <= 0) {
+    return { ok: false, reason: `[InvariantViolation:${context}] Corrupted candle bounds [${low}, ${high}]` };
+  }
+  const eps = Math.max(high, 1) * 1e-8;
+  if (price < (low - eps) || price > (high + eps)) {
+    return {
+      ok: false,
+      reason: `[InvariantViolation:${context}] Price ${price} fell outside active candle range [${low}, ${high}] @ ${new Date(toEpochMs(activeCandle.time)).toISOString()}`
+    };
+  }
+  return { ok: true, checkedCandle: true, low, high, candleTimeMs: toEpochMs(activeCandle.time) };
+}

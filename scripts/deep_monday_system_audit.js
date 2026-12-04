@@ -1,0 +1,323 @@
+/**
+ * PROJECT MONDAY — DEEP SYSTEM PARITY & RUNTIME INVARIANT AUDIT
+ * Verifies end-to-end equivalence across Tick Stream -> Candle State -> Chart -> Execution -> Passbook.
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// Polyfill browser localStorage cleanly for PaperTrader in Node ESM runtime
+const memoryStorage = new Map();
+if (!globalThis.localStorage) {
+  globalThis.localStorage = {
+    getItem: (k) => (memoryStorage.has(k) ? memoryStorage.get(k) : null),
+    setItem: (k, v) => { memoryStorage.set(k, String(v)); },
+    removeItem: (k) => { memoryStorage.delete(k); },
+    clear: () => { memoryStorage.clear(); }
+  };
+}
+
+import {
+  TIMEFRAME_INTERVAL_MS,
+  toEpochMs,
+  toChartSeconds,
+  getCandleBucketStartMs,
+  normalizeCandle,
+  applyLiveTickToCandles,
+  resolveFillWithinCandle,
+  assertPriceWithinCandle
+} from '../js/engine/marketStateEngine.js';
+import { PaperTrader } from '../js/paperTrading/paperTrader.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+
+let passed = 0;
+async function check(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`PASS: ${name}`);
+  } catch (err) {
+    console.error(`FAIL: ${name}`);
+    console.error(err);
+    process.exitCode = 1;
+  }
+}
+
+console.log('=== PROJECT MONDAY: DEEP SSOT & PASSBOOK PARITY AUDIT ===\n');
+
+// ---------------------------------------------------------------------------
+// 1. Epoch Millisecond & Chart Seconds Normalization (Timezone & Unit Safety)
+// ---------------------------------------------------------------------------
+await check('1.1 toEpochMs & toChartSeconds handle seconds, ms, numeric strings, and ISO UTC identically', () => {
+  const iso = '2026-12-02T08:30:00.000Z';
+  const expectedMs = Date.parse(iso);
+  const expectedSec = Math.floor(expectedMs / 1000);
+
+  assert.equal(toEpochMs(expectedSec), expectedMs, 'Unix seconds must upscale to ms');
+  assert.equal(toEpochMs(expectedMs), expectedMs, 'Unix ms must stay ms');
+  assert.equal(toEpochMs(String(expectedMs)), expectedMs, 'Numeric ms string must parse cleanly');
+  assert.equal(toEpochMs(iso), expectedMs, 'ISO string must parse cleanly');
+
+  assert.equal(toChartSeconds(expectedSec), expectedSec, 'toChartSeconds must not double-divide seconds');
+  assert.equal(toChartSeconds(expectedMs), expectedSec, 'toChartSeconds must convert ms to seconds');
+  assert.equal(toChartSeconds(iso), expectedSec, 'toChartSeconds must convert ISO to seconds');
+  assert.ok(toChartSeconds(expectedSec) > 1_700_000_000, 'Chart timestamp must never drop to 1970 epoch');
+});
+
+// ---------------------------------------------------------------------------
+// 2. SSOT Tick Stream & 5M/1H Candle Rollover Parity
+// ---------------------------------------------------------------------------
+await check('2.1 applyLiveTickToCandles atomically expands High/Low and rolls on 5M & 1H boundaries', () => {
+  const candles5M = [];
+  const candles1H = [];
+  const t0 = Date.parse('2026-12-02T08:30:10.000Z');
+  const b5_0 = getCandleBucketStartMs(t0, '5M');
+  const b1H_0 = getCandleBucketStartMs(t0, '1H');
+
+  const ticks = [
+    { ts: t0, price: 95100 },
+    { ts: t0 + 15_000, price: 95240 },
+    { ts: t0 + 45_000, price: 94980 },
+    { ts: t0 + 120_000, price: 95150 },
+    // Crosses 08:35:00 boundary -> new 5M bar, same 1H bar
+    { ts: Date.parse('2026-12-02T08:35:05.000Z'), price: 95320 },
+    { ts: Date.parse('2026-12-02T08:36:10.000Z'), price: 95410 },
+    // Crosses 09:00:00 boundary -> new 5M bar AND new 1H bar
+    { ts: Date.parse('2026-12-02T09:00:02.000Z'), price: 95600 }
+  ];
+
+  for (const tk of ticks) {
+    applyLiveTickToCandles(candles5M, tk.price, tk.ts, '5M');
+    applyLiveTickToCandles(candles1H, tk.price, tk.ts, '1H');
+  }
+
+  assert.equal(candles5M.length, 3, 'Should produce 3 distinct 5M bars across 2 boundaries');
+  assert.equal(candles1H.length, 2, 'Should produce 2 distinct 1H bars across 09:00 boundary');
+
+  assert.equal(candles5M[0].time, b5_0);
+  assert.equal(candles5M[0].low, 94980);
+  assert.equal(candles5M[0].high, 95240);
+  assert.equal(candles5M[0].close, 95150);
+
+  assert.equal(candles5M[1].time, b5_0 + TIMEFRAME_INTERVAL_MS['5M']);
+  assert.equal(candles5M[1].open, 95320);
+  assert.equal(candles5M[1].high, 95410);
+
+  assert.equal(candles1H[0].time, b1H_0);
+  assert.equal(candles1H[0].low, 94980);
+  assert.equal(candles1H[0].high, 95410);
+  assert.equal(candles1H[1].open, 95600);
+});
+
+// ---------------------------------------------------------------------------
+// 3. End-to-End PaperTrader Entry, Gapped TP Exit & Passbook Parity
+// ---------------------------------------------------------------------------
+await check('3.1 PaperTrader fills Entry/Exit strictly within SSOT active candles and logs valid UTC ms Passbook', () => {
+  localStorage.clear();
+  const pt = new PaperTrader(5000, 'audit-user');
+
+  const ssotCandles = { BTC: [] };
+  const ssotPrices = { BTC: 0 };
+
+  const pushTick = (price, tsMs) => {
+    ssotPrices.BTC = price;
+    applyLiveTickToCandles(ssotCandles.BTC, price, tsMs, '5M');
+    return ssotCandles.BTC[ssotCandles.BTC.length - 1];
+  };
+
+  pt.setCandleProvider((asset) => {
+    const arr = ssotCandles[asset] || [];
+    return arr.length > 0 ? arr[arr.length - 1] : null;
+  });
+  pt.setTickProvider((asset) => ssotPrices[asset] || 0);
+
+  const openTs = Date.parse('2026-12-02T10:00:12.000Z');
+  const openBar = pushTick(95050, openTs);
+  pushTick(95080, openTs + 5000);
+
+  // Stale theoretical entry (94700) lies outside [95050, 95080]; fill must resolve to live tick (95080) inside openBar
+  const opened = pt.executePaperTrade({
+    asset: 'BTC',
+    market: 'Crypto',
+    direction: 'LONG',
+    entry: 94700,
+    livePrice: 95080,
+    stopLoss: 94600,
+    target: 95800,
+    riskAmountUSD: 500,
+    timeframe: '5M',
+    activeCandle: openBar,
+    openedAt: openTs
+  });
+
+  assert.ok(opened, 'Valid trade anchored to livePrice inside activeCandle must open');
+  assert.equal(opened.entry, 95080, 'Entry must use live market tick inside openBar');
+  assert.ok(opened.entry >= openBar.low && opened.entry <= openBar.high, 'Entry must lie inside active candle [low, high]');
+  assert.equal(opened.openedAt, openTs, 'openedAt must stay exact UTC Epoch ms');
+
+  // Next 5M candle opens in a gap above TP=95800 (e.g. gap spike to 95910)
+  const exitTs = Date.parse('2026-12-02T10:05:01.000Z');
+  const exitBar = pushTick(95910, exitTs);
+
+  const settled = pt.updateLivePositions({ BTC: 95910 }, exitTs);
+  assert.equal(settled.length, 1, 'Live tick above TP should settle open position');
+
+  const closed = pt.trades[0];
+  assert.ok(closed, 'Closed trade must appear in Passbook (pt.trades)');
+  assert.equal(closed.result, 'WIN');
+  assert.ok(
+    closed.exitPrice >= exitBar.low && closed.exitPrice <= exitBar.high,
+    `Passbook exitPrice (${closed.exitPrice}) must lie inside exit candle [${exitBar.low}, ${exitBar.high}]`
+  );
+  assert.equal(closed.closedAt, exitTs, 'Passbook closedAt must be exact UTC Epoch ms');
+  assert.ok(closed.closedAt >= closed.openedAt, 'closedAt must be >= openedAt');
+  assert.equal(
+    Number((closed.grossPnlUSD - closed.feesUSD).toFixed(2)),
+    Number(closed.pnlUSD.toFixed(2)),
+    'Double-entry PnL ledger invariant must hold'
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 4. Hard Runtime Invariant Guard Blocks Ghost Out-of-Range Commits
+// ---------------------------------------------------------------------------
+await check('4.1 Runtime Invariant Guard blocks ghost out-of-range exits and corrupted candles', () => {
+  localStorage.clear();
+  const pt = new PaperTrader(5000, 'audit-user');
+  const activeBar = {
+    time: Date.parse('2026-12-02T11:00:00.000Z'),
+    open: 100.0,
+    high: 100.5,
+    low: 99.6,
+    close: 100.2
+  };
+  pt.setCandleProvider(() => activeBar);
+  pt.setTickProvider(() => 100.2);
+
+  // Direct invariant assertion test
+  const badCheck = assertPriceWithinCandle(activeBar, 105.0, 'TEST_GHOST_ENTRY');
+  assert.equal(badCheck.ok, false, 'assertPriceWithinCandle must reject 105.0 outside [99.6, 100.5]');
+
+  // Open valid position inside activeBar
+  const trade = pt.executePaperTrade({
+    asset: 'SOL',
+    market: 'Crypto',
+    direction: 'LONG',
+    entry: 100.2,
+    livePrice: 100.2,
+    stopLoss: 98.0,
+    target: 104.6,
+    riskAmountUSD: 250,
+    activeCandle: activeBar
+  });
+  assert.ok(trade, 'Valid trade inside activeBar must open');
+  assert.equal(pt.openPositions.length, 1);
+
+  // Force direct invariant failure via closePosition with corrupted candle bounds
+  const corruptedCandle = { time: activeBar.time + 300_000, open: -1, high: -1, low: -1, close: -1 };
+  const rejectedClose = pt.closePosition(trade.id, 'WIN', 104.6, Date.now(), {
+    activeCandle: corruptedCandle,
+    liveTick: 104.6
+  });
+  assert.equal(rejectedClose, null, 'Corrupted candle / invariant failure must reject closePosition and return null');
+  assert.equal(pt.openPositions.length, 1, 'Rejected close must rollback and preserve open position');
+  assert.equal(pt.trades.length, 0, 'Rejected close must never pollute Passbook trades');
+});
+
+// ---------------------------------------------------------------------------
+// 5. Synthetic Candle Rejection in auditDowntimeTrades
+// ---------------------------------------------------------------------------
+await check('5.1 auditDowntimeTrades refuses synthetic candles and honors non-synthetic candle bounds', async () => {
+  localStorage.clear();
+  const pt = new PaperTrader(5000, 'audit-user');
+  const openedAt = Date.parse('2026-12-02T12:00:00.000Z');
+  const entryBar = { time: openedAt, open: 10.0, high: 10.1, low: 9.9, close: 10.05 };
+  pt.setCandleProvider(() => entryBar);
+  pt.setTickProvider(() => 10.05);
+
+  const trade = pt.executePaperTrade({
+    asset: 'LINK',
+    market: 'Crypto',
+    direction: 'LONG',
+    entry: 10.05,
+    livePrice: 10.05,
+    stopLoss: 9.8,
+    target: 10.55,
+    riskAmountUSD: 100,
+    openedAt,
+    activeCandle: entryBar
+  });
+  assert.ok(trade);
+
+  // Stub fetch so Coinbase REST probe cleanly fails offline without network delay
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => [] });
+
+  try {
+    // 1) Synthetic cached candles must NEVER trigger downtime settlements
+    const syntheticCandles = [
+      normalizeCandle({ time: openedAt + 300_000, open: 10.05, high: 10.7, low: 10.0, close: 10.6 })
+    ];
+    const syntheticAdapter = {
+      isAssetSynthetic: () => true,
+      getHistoricalCandles: async () => syntheticCandles
+    };
+
+    const settledSynthetic = await pt.auditDowntimeTrades(syntheticAdapter);
+    assert.equal(settledSynthetic.length, 0, 'Synthetic fallback candles must NEVER settle Passbook trades');
+    assert.equal(pt.openPositions.length, 1);
+
+    // 2) Genuine non-synthetic gap candle settles strictly inside genuine candle [low, high]
+    const realGapCandle = {
+      time: openedAt + 600_000,
+      open: 10.62,
+      high: 10.75,
+      low: 10.60,
+      close: 10.70
+    };
+    const realAdapter = {
+      isAssetSynthetic: () => false,
+      getHistoricalCandles: async () => [realGapCandle]
+    };
+    const settledReal = await pt.auditDowntimeTrades(realAdapter);
+    assert.equal(settledReal.length, 1, 'Genuine exchange candle should settle downtime TP');
+    const closed = pt.trades[0];
+    assert.ok(
+      closed.exitPrice >= realGapCandle.low && closed.exitPrice <= realGapCandle.high,
+      `Downtime fill (${closed.exitPrice}) must lie inside genuine bar [${realGapCandle.low}, ${realGapCandle.high}]`
+    );
+    assert.equal(closed.closedAt, realGapCandle.time);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6. Static Architectural Checks Across Modified Runtime Modules
+// ---------------------------------------------------------------------------
+await check('6.1 Static SSOT & Invariant checks across chartManager, cryptoAdapter, monday-daemon, autopilot_cloud_daemon', () => {
+  const chartMgrSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/ui/chartManager.js'), 'utf8');
+  assert.equal(chartMgrSrc.includes('new TradingView.widget'), false, 'TradingView iframe widget must be eliminated from ChartManager');
+  assert.equal(chartMgrSrc.includes("if (this.currentMarket !== 'India') return;"), false, 'Crypto real-time ticks must not be blocked in ChartManager');
+  assert.ok(chartMgrSrc.includes('toChartSeconds'), 'ChartManager must use canonical toChartSeconds');
+
+  const daemonSrc = fs.readFileSync(path.join(ROOT_DIR, 'monday-daemon.js'), 'utf8');
+  assert.ok(daemonSrc.includes('assertPriceWithinCandle'), 'monday-daemon.js must enforce assertPriceWithinCandle');
+  assert.ok(daemonSrc.includes('const openedAtTime = toEpochMs('), 'monday-daemon.js syncTradeToSupabase must normalize openedAt via toEpochMs');
+  assert.ok(daemonSrc.includes('openedAt: openedAtTime'), 'monday-daemon.js syncTradeToSupabase must persist JSON openedAt');
+
+  const adapterSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/adapters/cryptoAdapter.js'), 'utf8');
+  assert.ok(adapterSrc.includes('applyLiveTickToCandles'), 'CryptoAdapter must roll/update candles via SSOT applyLiveTickToCandles');
+  assert.ok(adapterSrc.includes('timestamp: tickTsMs'), 'CryptoAdapter must emit UTC Epoch ms timestamp on ticks');
+
+  const cloudDaemonSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts/autopilot_cloud_daemon.js'), 'utf8');
+  assert.ok(cloudDaemonSrc.includes('resolveFillWithinCandle'), 'Cloud daemon must resolve fills inside candle bounds');
+  assert.ok(cloudDaemonSrc.includes('assertPriceWithinCandle'), 'Cloud daemon must enforce assertPriceWithinCandle');
+});
+
+console.log(`\n=== AUDIT SUMMARY: ${passed} checks passed ===`);

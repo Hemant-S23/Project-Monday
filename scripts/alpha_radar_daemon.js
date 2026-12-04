@@ -8,6 +8,7 @@
 import { StrategyEngine } from '../js/engine/strategyEngine.js';
 import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
 import { formatLevelPrice, isStablecoinAsset, MAX_CONCURRENT_SIGNALS } from '../js/engine/signalEngine.js';
+import { toEpochMs } from '../js/engine/marketStateEngine.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im56dm5qZm9ndnd2Z2pnYnFxc3h5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE2Mjc2NTAsImV4cCI6MjEwNzIwMzY1MH0._1SPrzenFcZOB7pM0FsO0Nc82DUmTJP74LWGZp6b7wU';
@@ -23,7 +24,7 @@ function formatSupabaseRow(sig) {
     try { meta = typeof sig.strategy === 'string' ? JSON.parse(sig.strategy) : sig.strategy; } catch (e) {}
   }
   if (sig.closed_at) {
-    meta.closedAt = sig.closed_at;
+    meta.closedAt = toEpochMs(sig.closed_at);
   }
 
   return {

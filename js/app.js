@@ -11,6 +11,7 @@ import { ChartManager } from './ui/chartManager.js';
 import { TerminalUI } from './ui/terminalUI.js';
 import { AuthManager } from './auth/authManager.js';
 import { SignalEngine, classifyClosedSignalOutcome, isStablecoinAsset } from './engine/signalEngine.js';
+import { toEpochMs } from './engine/marketStateEngine.js';
 
 /**
  * Main Application Orchestrator
@@ -59,6 +60,9 @@ class App {
     this.newsEngine = new NewsContextEngine();
     this.derivativesEngine = new DerivativesEngine();
     this.paperTrader = new PaperTrader(2000, activeUserId);
+    // SSOT Candle & Tick Guard Binding: asserts every entry & exit exists inside active Coinbase 5M candle
+    this.paperTrader.setCandleProvider((asset, tf = '5M') => this.cryptoAdapter?.getActiveCandle?.(asset, tf));
+    this.paperTrader.setTickProvider((asset) => this.cryptoAdapter?.hasLivePrice?.(asset) ? this.cryptoAdapter.getCurrentPrice(asset) : 0);
     this.riskEngine = new RiskEngine(this.paperTrader.balance, 1.0);
     this.copilotBrain = new CopilotBrain();
     this.chartManager = new ChartManager('tv_chart_container', {
@@ -1091,8 +1095,8 @@ class App {
         if (ct.strategy) {
           try { parsedMeta = JSON.parse(ct.strategy); } catch (e) { }
         }
-        const openedAtTime = parsedMeta.openedAt || (ct.created_at ? new Date(ct.created_at).getTime() : Date.now());
-        const closedAtTime = parsedMeta.closedAt || (ct.created_at ? new Date(ct.created_at).getTime() : Date.now());
+        const openedAtTime = toEpochMs(parsedMeta.openedAt || ct.created_at);
+        const closedAtTime = toEpochMs(parsedMeta.closedAt || ct.closed_at || ct.created_at);
 
         const fee = Number(parsedMeta.feesUSD || parsedMeta.totalFeesUSD || 0);
         const riskUSD = Number(ct.risk_usd || 20);
@@ -1416,14 +1420,18 @@ class App {
     if (isRelevantPositionTick) {
       const currentPrices = {};
       this.paperTrader.openPositions.forEach(pos => {
-        const price = this.cryptoAdapter.getCurrentPrice(pos.asset);
-        if (price) currentPrices[pos.asset] = price;
+        const isLive = !this.cryptoAdapter.isAssetSynthetic?.(pos.asset) && this.cryptoAdapter.hasLivePrice?.(pos.asset);
+        const price = isLive ? this.cryptoAdapter.getCurrentPrice(pos.asset) : 0;
+        if (price > 0) currentPrices[pos.asset] = price;
       });
 
       const activeAdapter = this.getActiveAdapter();
-      currentPrices[this.currentAsset] = activeAdapter.getCurrentPrice(this.currentAsset);
+      if (activeAdapter && !activeAdapter.isAssetSynthetic?.(this.currentAsset) && activeAdapter.hasLivePrice?.(this.currentAsset)) {
+        const curLive = activeAdapter.getCurrentPrice(this.currentAsset);
+        if (curLive > 0) currentPrices[this.currentAsset] = curLive;
+      }
 
-      const closedTrades = this.paperTrader.updateLivePositions(currentPrices);
+      const closedTrades = this.paperTrader.updateLivePositions(currentPrices, data.timestamp || Date.now());
       // Persist any newly activated +1R Breakeven Stop Locks to Cloud immediately
       this.paperTrader.openPositions.forEach(pos => {
         if (pos._justLockedBE) {
@@ -2269,20 +2277,27 @@ class App {
       return;
     }
 
-    const fillEntry = Number(signal.entryPrice);
+    const signalLimit = Number(signal.entryPrice);
     const slNum = Number(signal.stopLossPrice);
     const tpNum = Number(signal.takeProfitPrice);
-    if (!fillEntry || fillEntry <= 0 || !slNum || !tpNum) return;
+    if (!signalLimit || signalLimit <= 0 || !slNum || !tpNum) return;
 
-    // Pre-flight live market check: never fill a signal if live market already crossed TP or SL
+    // SSOT Live Tick Enforcement: require verified non-synthetic live exchange tick to fill order
     const adapter = this.getActiveAdapter();
-    const liveP = (adapter && (!adapter.hasLivePrice || adapter.hasLivePrice(signal.asset)))
-      ? Number(adapter.getCurrentPrice(signal.asset) || 0)
-      : 0;
-    if (liveP > 0) {
-      if (sigDir === 'LONG' && (liveP <= slNum || liveP >= tpNum)) return;
-      if (sigDir === 'SHORT' && (liveP >= slNum || liveP <= tpNum)) return;
+    if (!adapter || adapter.isAssetSynthetic?.(signal.asset) || (adapter.hasLivePrice && !adapter.hasLivePrice(signal.asset))) {
+      return;
     }
+    const liveP = Number(adapter.getCurrentPrice(signal.asset) || 0);
+    if (!liveP || liveP <= 0) return;
+
+    if (sigDir === 'LONG' && (liveP <= slNum || liveP >= tpNum)) return;
+    if (sigDir === 'SHORT' && (liveP >= slNum || liveP <= tpNum)) return;
+
+    const fillEntry = liveP;
+    const remRisk = Math.abs(fillEntry - slNum);
+    const remReward = Math.abs(tpNum - fillEntry);
+    const remRR = remRisk > 0 ? +(remReward / remRisk).toFixed(2) : 0;
+    if (remRR < 1.5) return;
 
     const lev = settings.leverage || 20;
     const marginUSD = settings.marginUSD || 20;
@@ -2291,18 +2306,22 @@ class App {
     const posSize = fillEntry >= 1000
       ? +rawPos.toFixed(6)
       : (fillEntry >= 1 ? +rawPos.toFixed(4) : +rawPos.toFixed(2));
-    const rr = Number(signal.riskReward) || 2.0;
+    const rr = remRR;
 
     // Lock before executing to prevent async race duplicates
     if (signal.id && this._filledSignalIds) this._filledSignalIds.add(signal.id);
     this.setAssetCooldown(signal.asset, sigDir, 5 * 60 * 1000);
     this.markSetupExhausted(signal.asset, sigDir, signal.entryPrice, signal.takeProfitPrice, 30 * 60 * 1000);
 
+    const activeCandle = adapter.getActiveCandle ? adapter.getActiveCandle(signal.asset, '5M') : null;
     const trade = this.paperTrader.executePaperTrade({
       asset: signal.asset,
       market: 'Crypto',
       direction: sigDir,
-      entry: signal.entryPrice,
+      entry: fillEntry,
+      livePrice: liveP,
+      activeCandle,
+      openedAt: Date.now(),
       stopLoss: signal.stopLossPrice,
       target: signal.takeProfitPrice,
       leverage: lev,

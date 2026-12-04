@@ -711,11 +711,13 @@ export class SignalEngine {
           }
         } catch (fetchErr) {}
 
-        // Fallback to adapter cache if REST failed
-        if ((!candles || candles.length === 0) && cryptoAdapter && typeof cryptoAdapter.getHistoricalCandles === 'function') {
+        // Never audit synthetic random fallback candles
+        const isSynth = typeof cryptoAdapter?.isAssetSynthetic === 'function' && cryptoAdapter.isAssetSynthetic(cleanAsset);
+        if (!isSynth && (!candles || candles.length === 0) && cryptoAdapter && typeof cryptoAdapter.getHistoricalCandles === 'function') {
           try {
             const cached = await cryptoAdapter.getHistoricalCandles(cleanAsset, '5M');
-            if (Array.isArray(cached) && cached.length > 0) {
+            const stillSynth = typeof cryptoAdapter.isAssetSynthetic === 'function' && cryptoAdapter.isAssetSynthetic(cleanAsset);
+            if (!stillSynth && Array.isArray(cached) && cached.length > 0) {
               candles = cached.map(c => ({
                 time: typeof c.time === 'number' ? (c.time > 1e11 ? c.time : c.time * 1000) : Date.now(),
                 low: c.low,
@@ -731,7 +733,8 @@ export class SignalEngine {
 
         const isLong = (sig.direction || 'LONG').toUpperCase() === 'LONG';
         const startTime = sig.issuedAt || (Date.now() - 86400000);
-        const relevantCandles = candles.filter(c => c.time >= (startTime - 60000));
+        // Strictly inspect candles started AT or AFTER signal issuance (zero pre-issue phantom fills)
+        const relevantCandles = candles.filter(c => c.time >= startTime);
 
         // 6-hour Zombie Signal Expiration: prevent stuck chop signals from holding forever
         const activeStart = sig.filledAt || sig.issuedAt || 0;

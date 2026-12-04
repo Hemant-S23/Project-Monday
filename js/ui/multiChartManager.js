@@ -10,6 +10,7 @@
  * 7. On-Chart Instant Buy/Sell Orders Overlay with direct Paper Trader execution.
  * 8. Dynamic fx Indicators Engine: EMA 9/20/50/200, Volume SMA, Bollinger Bands, RSI.
  */
+import { toChartSeconds, getCandleBucketStartMs } from '../engine/marketStateEngine.js';
 
 export const MULTI_CHART_LAYOUTS = {
   // 1 Chart
@@ -1631,25 +1632,29 @@ export class MultiChartManager {
     }
   }
 
-  // Real-Time Live Market Tick Distributor (Sub-Second 60 FPS)
+    // Real-Time Live Market Tick Distributor (Sub-Second 60 FPS with SSOT Bar Rollover)
   onRealtimeTick(tickData) {
     if (!tickData || !tickData.asset) return;
+    const tickPrice = Number(tickData.price);
+    if (!Number.isFinite(tickPrice) || tickPrice <= 0) return;
+    const tickTsMs = tickData.timestamp || Date.now();
 
     this.subCharts.forEach(sc => {
       if (sc.asset === tickData.asset && sc.candleSeries && sc.currentBar) {
-        const tickPrice = Number(tickData.price);
-        if (isNaN(tickPrice) || tickPrice <= 0) return;
-
-        const updatedBar = {
-          time: sc.currentBar.time,
-          open: sc.currentBar.open,
-          high: Math.max(sc.currentBar.high, tickPrice),
-          low: Math.min(sc.currentBar.low, tickPrice),
-          close: tickPrice
-        };
+        const tfUpper = (sc.timeframe || '1H').toUpperCase();
+        const bucketSec = toChartSeconds(getCandleBucketStartMs(tickTsMs, tfUpper === '5M' ? '5M' : '1H'));
+        const updatedBar = bucketSec > sc.currentBar.time
+          ? { time: bucketSec, open: tickPrice, high: tickPrice, low: tickPrice, close: tickPrice }
+          : {
+              time: sc.currentBar.time,
+              open: sc.currentBar.open,
+              high: Math.max(sc.currentBar.high, tickPrice),
+              low: Math.min(sc.currentBar.low, tickPrice),
+              close: tickPrice
+            };
 
         sc.currentBar = updatedBar;
-        sc.candleSeries.update(updatedBar);
+        try { sc.candleSeries.update(updatedBar); } catch (e) {}
         this.updateCellHeaderPrice(sc);
         this.updateCellOHLC(sc, updatedBar);
       }

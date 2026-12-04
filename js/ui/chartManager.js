@@ -11,6 +11,7 @@
  *    - Preserved completely untouched as requested
  */
 import { MultiChartManager, MULTI_CHART_LAYOUTS } from './multiChartManager.js';
+import { toChartSeconds, getCandleBucketStartMs } from '../engine/marketStateEngine.js';
 
 export class ChartManager {
   constructor(containerId, options = {}) {
@@ -93,7 +94,8 @@ export class ChartManager {
     }
 
     this.destroyLightweightChart();
-    this.renderTradingViewWidget();
+    // Unified SSOT Canvas Chart Engine: reads the exact same Coinbase tick & candle stream as PaperTrader
+    this.renderLightweightChart();
   }
 
   setTheme(_theme) {
@@ -103,7 +105,7 @@ export class ChartManager {
       this.multiChartManager.setTheme('dark');
     }
 
-    if (this.currentMarket === 'India' && this.lwChart) {
+    if (this.lwChart) {
       this.lwChart.applyOptions({
         layout: {
           background: { type: 'solid', color: '#090d16' },
@@ -270,19 +272,24 @@ export class ChartManager {
     const snapshot = this.adapter && typeof this.adapter.getSnapshot === 'function'
       ? this.adapter.getSnapshot(this.currentAsset)
       : null;
-    const currentPrice = snapshot ? snapshot.price : (this.adapter ? this.adapter.getCurrentPrice(this.currentAsset) : 25120.0);
-    const changePct = snapshot ? snapshot.changePercent : 0.72;
+    const currentPrice = snapshot ? snapshot.price : (this.adapter ? this.adapter.getCurrentPrice(this.currentAsset) : 0);
+    const changePct = snapshot ? snapshot.changePercent : 0;
     const isUp = changePct >= 0;
+    const priceDecimals = currentPrice > 0 && currentPrice < 0.001 ? 6 : (currentPrice > 0 && currentPrice < 0.1 ? 5 : (currentPrice > 0 && currentPrice < 10 ? 4 : 2));
+    const minMove = Number((1 / Math.pow(10, priceDecimals)).toFixed(priceDecimals));
+    const formattedHeaderPrice = currentPrice > 0
+      ? `$${Number(currentPrice).toLocaleString('en-US', { minimumFractionDigits: Math.min(2, priceDecimals), maximumFractionDigits: priceDecimals })}`
+      : 'Syncing...';
 
     container.innerHTML = `
       <div class="lw-chart-wrapper" id="lw_chart_wrapper">
         <div class="lw-chart-header">
           <div class="lw-header-left">
             <span class="lw-asset-tag">
-              <i class="ph ph-buildings"></i> NSE • ${assetUpper}
+              <i class="ph ph-chart-candlestick"></i> COINBASE • ${assetUpper}/USD
             </span>
             <span class="lw-live-price" id="lw_header_price">
-              $${currentPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              ${formattedHeaderPrice}
             </span>
             <span class="lw-live-change ${isUp ? 'bullish' : 'bearish'}" id="lw_header_change">
               ${isUp ? '+' : ''}${changePct.toFixed(2)}%
@@ -295,11 +302,11 @@ export class ChartManager {
           </div>
           <div class="lw-header-right">
             <a 
-              href="https://in.tradingview.com/chart/?symbol=NSE:${encodeURIComponent(assetUpper)}" 
+              href="https://www.tradingview.com/chart/?symbol=COINBASE:${encodeURIComponent(assetUpper)}USD" 
               target="_blank" 
               rel="noopener noreferrer" 
               class="tv-shortcut-btn" 
-              title="Open full chart on TradingView in new tab for manual drawing tools"
+              title="Open Coinbase chart on TradingView in new tab"
             >
               <i class="ph ph-arrow-square-out"></i> TV Web ↗
             </a>
@@ -354,14 +361,15 @@ export class ChartManager {
 
     this.lwChart = chart;
 
-    // 1. Candlestick Series
+    // 1. Candlestick Series (with dynamic altcoin precision)
     this.candleSeries = chart.addCandlestickSeries({
       upColor: '#10b981',
       downColor: '#f43f5e',
       borderUpColor: '#10b981',
       borderDownColor: '#f43f5e',
       wickUpColor: '#10b981',
-      wickDownColor: '#f43f5e'
+      wickDownColor: '#f43f5e',
+      priceFormat: { type: 'price', precision: priceDecimals, minMove }
     });
 
     // 2. Volume Histogram Series (overlay in lower section)
@@ -388,7 +396,7 @@ export class ChartManager {
 
     if (rawCandles && rawCandles.length > 0) {
       const formattedCandles = rawCandles.map(c => ({
-        time: Math.floor(c.time / 1000),
+        time: toChartSeconds(c.time),
         open: Number(c.open),
         high: Number(c.high),
         low: Number(c.low),
@@ -398,7 +406,7 @@ export class ChartManager {
       this.candleSeries.setData(formattedCandles);
 
       const volumeData = rawCandles.map(c => ({
-        time: Math.floor(c.time / 1000),
+        time: toChartSeconds(c.time),
         value: c.volume || 100000,
         color: c.close >= c.open ? 'rgba(16, 185, 129, 0.35)' : 'rgba(244, 63, 94, 0.35)'
       })).filter((c, idx, arr) => idx === 0 || c.time > arr[idx - 1].time);
@@ -460,16 +468,28 @@ export class ChartManager {
       return;
     }
 
-    if (this.currentMarket !== 'India' || !this.candleSeries || !this.currentBar) return;
+    if (!tick || !this.candleSeries || !this.currentBar) return;
     if (tick.asset && tick.asset.toUpperCase() !== this.currentAsset.toUpperCase()) return;
 
     const price = Number(tick.price);
-    if (isNaN(price)) return;
+    if (!Number.isFinite(price) || price <= 0) return;
 
-    // Update last candle
-    this.currentBar.close = price;
-    if (price > this.currentBar.high) this.currentBar.high = price;
-    if (price < this.currentBar.low) this.currentBar.low = price;
+    const adapterTf = this.rawTimeframe === '5M' ? '5M' : '1H';
+    const bucketSec = toChartSeconds(getCandleBucketStartMs(tick.timestamp || Date.now(), adapterTf));
+    if (bucketSec > this.currentBar.time) {
+      // Atomic bar rollover matching CryptoAdapter & PaperTrader SSOT candle bucket
+      this.currentBar = {
+        time: bucketSec,
+        open: price,
+        high: price,
+        low: price,
+        close: price
+      };
+    } else {
+      this.currentBar.close = price;
+      if (price > this.currentBar.high) this.currentBar.high = price;
+      if (price < this.currentBar.low) this.currentBar.low = price;
+    }
 
     try {
       this.candleSeries.update(this.currentBar);
@@ -477,10 +497,11 @@ export class ChartManager {
       // Ignore timestamp ordering race
     }
 
-    // Update header price badge
+    // Update header price badge with dynamic precision
     const priceEl = document.getElementById('lw_header_price');
     if (priceEl) {
-      priceEl.textContent = `$${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const dec = price < 0.001 ? 6 : (price < 0.1 ? 5 : (price < 10 ? 4 : 2));
+      priceEl.textContent = `$${price.toLocaleString('en-US', { minimumFractionDigits: Math.min(2, dec), maximumFractionDigits: dec })}`;
     }
   }
 
@@ -490,8 +511,8 @@ export class ChartManager {
   updateLevelsOverlay(levels) {
     this.activeLevels = levels;
 
-    // 1. Native Canvas Price Lines for Indian Market
-    if (this.currentMarket === 'India' && this.candleSeries && window.LightweightCharts) {
+    // Native Canvas Price Lines aligned to active SSOT chart series
+    if (this.candleSeries && window.LightweightCharts) {
       if (this.entryPriceLine) {
         try { this.candleSeries.removePriceLine(this.entryPriceLine); } catch (e) {}
         this.entryPriceLine = null;

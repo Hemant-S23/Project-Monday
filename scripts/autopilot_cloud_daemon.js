@@ -13,6 +13,12 @@
 
 import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
 import { isStablecoinAsset, classifyClosedSignalOutcome } from '../js/engine/signalEngine.js';
+import {
+  toEpochMs,
+  normalizeCandle,
+  resolveFillWithinCandle,
+  assertPriceWithinCandle
+} from '../js/engine/marketStateEngine.js';
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co').trim();
 const SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
@@ -44,17 +50,21 @@ async function getLivePriceAnd5MCandles(asset) {
       const raw = await cbRes.json();
       if (Array.isArray(raw) && raw.length > 0) {
         // Coinbase returns [time, low, high, open, close, volume] newest first
-        const candles = raw.slice(0, 12).reverse().map(c => ({
+        const candles = raw.slice(0, 12).reverse().map(c => normalizeCandle({
           time: c[0] * 1000,
           low: Number(c[1]),
           high: Number(c[2]),
           open: Number(c[3]),
           close: Number(c[4])
-        }));
-        return {
-          price: candles[candles.length - 1].close,
-          candles
-        };
+        })).filter(Boolean);
+        if (candles.length > 0) {
+          const latestCandle = candles[candles.length - 1];
+          return {
+            price: latestCandle.close,
+            latestCandle,
+            candles
+          };
+        }
       }
     }
   } catch (e) {}
@@ -65,17 +75,21 @@ async function getLivePriceAnd5MCandles(asset) {
     if (bnRes.ok) {
       const raw = await bnRes.json();
       if (Array.isArray(raw) && raw.length > 0) {
-        const candles = raw.map(c => ({
+        const candles = raw.map(c => normalizeCandle({
           time: Number(c[0]),
           open: Number(c[1]),
           high: Number(c[2]),
           low: Number(c[3]),
           close: Number(c[4])
-        }));
-        return {
-          price: candles[candles.length - 1].close,
-          candles
-        };
+        })).filter(Boolean);
+        if (candles.length > 0) {
+          const latestCandle = candles[candles.length - 1];
+          return {
+            price: latestCandle.close,
+            latestCandle,
+            candles
+          };
+        }
       }
     }
   } catch (e) {}
@@ -162,7 +176,7 @@ async function main() {
 
     let meta = {};
     try { meta = JSON.parse(pos.strategy || '{}'); } catch (e) {}
-    const openedAt = Number(meta.openedAt) || new Date(pos.created_at).getTime();
+    const openedAt = toEpochMs(meta.openedAt || pos.created_at, Date.now());
     const isLong = (pos.direction || 'LONG').toUpperCase() === 'LONG';
     let sl = Number(pos.stop_loss);
     const initSl = Number(meta.initialStopLoss || sl);
@@ -174,25 +188,28 @@ async function main() {
     const posSize = Number(pos.position_size) || computePositionSize(riskUSD, settings.leverage, entry).posSize;
     const initRiskDist = initSl > 0 ? Math.abs(entry - initSl) : 0;
 
-    // Only inspect 5M candles started strictly AT or AFTER openedAt (never pre-entry phantom wicks)
-    const relevantCandles = market.candles.filter(c => c.time >= openedAt);
+    // Only inspect 5M candles whose close window overlaps at or after openedAt
+    const relevantCandles = market.candles.filter(c => (c.time + 300000) > openedAt);
     let exitResult = null;
     let exitPrice = null;
     let exitReason = null;
+    let exitCandle = null;
 
     for (const c of relevantCandles) {
       const hitSL = isLong ? (c.low <= sl) : (c.high >= sl);
       const hitTP = isLong ? (c.high >= tp) : (c.low <= tp);
       if (hitSL) {
         exitResult = breakEvenLocked ? 'BREAKEVEN' : 'LOSS';
-        exitPrice = sl;
+        exitPrice = resolveFillWithinCandle(sl, c.open, c);
         exitReason = breakEvenLocked ? 'BREAKEVEN_LOCK' : 'STOP_LOSS';
+        exitCandle = c;
         break;
       }
       if (hitTP) {
         exitResult = 'WIN';
-        exitPrice = tp;
+        exitPrice = resolveFillWithinCandle(tp, c.open, c);
         exitReason = 'TAKE_PROFIT';
+        exitCandle = c;
         break;
       }
       if (!breakEvenLocked && initRiskDist > 0 && entry > 0) {
@@ -212,15 +229,17 @@ async function main() {
       }
     }
 
-    if (!exitResult && market.price > 0) {
+    if (!exitResult && market.price > 0 && market.latestCandle) {
       if (isLong ? (market.price <= sl) : (market.price >= sl)) {
         exitResult = breakEvenLocked ? 'BREAKEVEN' : 'LOSS';
-        exitPrice = sl;
+        exitPrice = resolveFillWithinCandle(sl, market.price, market.latestCandle);
         exitReason = breakEvenLocked ? 'BREAKEVEN_LOCK' : 'STOP_LOSS';
+        exitCandle = market.latestCandle;
       } else if (isLong ? (market.price >= tp) : (market.price <= tp)) {
         exitResult = 'WIN';
-        exitPrice = tp;
+        exitPrice = resolveFillWithinCandle(tp, market.price, market.latestCandle);
         exitReason = 'TAKE_PROFIT';
+        exitCandle = market.latestCandle;
       } else if (!breakEvenLocked && initRiskDist > 0 && entry > 0) {
         const reachedOneR = isLong ? (market.price >= entry + initRiskDist) : (market.price <= entry - initRiskDist);
         if (reachedOneR) {
@@ -235,6 +254,15 @@ async function main() {
             beUpdated = true;
           }
         }
+      }
+    }
+
+    if (exitResult && exitCandle) {
+      const exitCheck = assertPriceWithinCandle(exitCandle, exitPrice, `CLOUD_EXIT:${pos.asset}:${exitReason}`);
+      if (!exitCheck.ok) {
+        console.warn(`[Cloud Auto-Pilot] Blocked invalid exit commit: ${exitCheck.reason}`);
+        exitResult = null;
+        exitPrice = null;
       }
     }
 
@@ -372,8 +400,8 @@ async function main() {
       if (t.asset !== sig.asset || (t.direction || '').toUpperCase() !== dir || t.result === 'WIN') return false;
       let m = {};
       try { m = JSON.parse(t.strategy || '{}'); } catch (e) {}
-      const closedAt = Number(m.closedAt) || (t.closed_at ? new Date(t.closed_at).getTime() : 0);
-      return (Date.now() - closedAt) < 15 * 60 * 1000;
+      const closedAt = toEpochMs(m.closedAt || t.closed_at, 0);
+      return closedAt > 0 && (Date.now() - closedAt) < 15 * 60 * 1000;
     });
     if (recentlyLost) continue;
 
@@ -385,8 +413,13 @@ async function main() {
     }
 
     const market = await getLivePriceAnd5MCandles(sig.asset);
-    if (!market || !market.price || market.price <= 0) continue;
+    if (!market || !market.price || market.price <= 0 || !market.latestCandle) continue;
     const curPrice = market.price;
+    const entryCheck = assertPriceWithinCandle(market.latestCandle, curPrice, `CLOUD_ENTRY:${sig.asset}`);
+    if (!entryCheck.ok) {
+      console.warn(`[Cloud Auto-Pilot] Blocked invalid entry: ${entryCheck.reason}`);
+      continue;
+    }
     const origEntry = Number(sig.entry_price);
     const sl = Number(sig.stop_loss);
     const tp = Number(sig.target_price);

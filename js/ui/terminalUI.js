@@ -1,5 +1,6 @@
 import { DerivativesEngine } from '../engine/derivativesEngine.js';
 import { NotificationManager } from './notificationManager.js';
+import { toEpochMs } from '../engine/marketStateEngine.js';
 
 /**
  * Terminal UI Coordinator
@@ -5343,9 +5344,10 @@ export class TerminalUI {
       const typeClass = isNetProfit ? 'profit' : isLoss ? 'loss' : 'breakeven';
       const icon = typeClass === 'profit' ? 'ph-arrow-down-left' : typeClass === 'loss' ? 'ph-arrow-up-right' : 'ph-arrows-left-right';
       
-      // 1. Dual Timestamps (Entry and Exit) & Duration
-      const entryRaw = trade.openedAt || (trade.created_at ? new Date(trade.created_at).getTime() : (trade.timestamp || null));
-      const exitRaw = trade.closedAt ? (typeof trade.closedAt === 'number' ? trade.closedAt : new Date(trade.closedAt).getTime()) : (trade.exitTimestamp || Date.now());
+      // 1. Dual Timestamps (Canonical UTC Epoch ms -> Browser Local Display) & Duration
+      const entryRawVal = trade.openedAt || trade.created_at || trade.timestamp || null;
+      const entryRaw = entryRawVal ? toEpochMs(entryRawVal) : null;
+      const exitRaw = toEpochMs(trade.closedAt || trade.exitTimestamp || Date.now());
 
       const exitObj = new Date(exitRaw);
       const exitDateFormatted = exitObj.toLocaleDateString('en-US', { day: '2-digit', month: 'short' });

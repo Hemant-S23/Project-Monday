@@ -59,6 +59,7 @@ import { StrategyEngine } from './js/engine/strategyEngine.js';
 import { NewsContextEngine } from './js/engine/newsContextEngine.js';
 import { PaperTrader } from './js/paperTrading/paperTrader.js';
 import { DerivativesEngine } from './js/engine/derivativesEngine.js';
+import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle } from './js/engine/marketStateEngine.js';
 
 // Supabase Configuration
 const SUPABASE_URL = 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
@@ -69,6 +70,8 @@ class MondayAutoPilotDaemon {
     this.strategyEngine = new StrategyEngine();
     this.newsEngine = new NewsContextEngine();
     this.paperTrader = new PaperTrader(2000.0, 'guest_autopilot');
+    this.paperTrader.setCandleProvider((asset, tf = '5M') => this.getActiveCandle(asset, tf));
+    this.paperTrader.setTickProvider((asset) => this.livePrices[asset] || 0);
     this.derivativesEngine = new DerivativesEngine();
 
     // High-liquidity multi-asset universe (Synced with Alpha Radar)
@@ -229,7 +232,7 @@ class MondayAutoPilotDaemon {
     if (sig.strategy) {
       try { meta = typeof sig.strategy === 'string' ? JSON.parse(sig.strategy) : sig.strategy; } catch (e) {}
     }
-    if (sig.closed_at) meta.closedAt = sig.closed_at;
+    if (sig.closed_at) meta.closedAt = toEpochMs(sig.closed_at);
 
     return {
       id: sig.id,
@@ -467,9 +470,11 @@ class MondayAutoPilotDaemon {
             const asset = data.product_id.replace('-USD', '');
             const price = parseFloat(data.price);
             if (!isNaN(price) && price > 0) {
+              const tickTsMs = data.time ? toEpochMs(data.time) : Date.now();
               this.livePrices[asset] = price;
-              // INSTANT SUB-SECOND SL/TP EXECUTION:
-              this.checkInstantPositionHit(asset, price);
+              this.updateActiveCandles(asset, price, tickTsMs);
+              // INSTANT SUB-SECOND SL/TP EXECUTION WITH ACTIVE CANDLE INVARIANT:
+              this.checkInstantPositionHit(asset, price, tickTsMs);
             }
           }
         } catch (e) {}
@@ -490,9 +495,24 @@ class MondayAutoPilotDaemon {
     }
   }
 
-  checkInstantPositionHit(asset, currentPrice) {
+  updateActiveCandles(asset, price, timestampMs = Date.now()) {
+    for (const [gran, tf] of [[300, '5M'], [3600, '1H']]) {
+      const key = `${asset}_${gran}`;
+      if (!Array.isArray(this.candleCache[key])) this.candleCache[key] = [];
+      applyLiveTickToCandles(this.candleCache[key], price, timestampMs, tf);
+    }
+  }
+
+  getActiveCandle(asset, tf = '5M') {
+    const gran = String(tf).toUpperCase() === '1H' ? 3600 : 300;
+    const arr = this.candleCache[`${asset}_${gran}`];
+    return Array.isArray(arr) && arr.length > 0 ? arr[arr.length - 1] : null;
+  }
+
+  checkInstantPositionHit(asset, currentPrice, tickTsMs = Date.now()) {
     const openPositions = this.paperTrader.openPositions;
     if (!openPositions || openPositions.length === 0) return;
+    const activeCandle = this.getActiveCandle(asset, '5M');
 
     for (let i = openPositions.length - 1; i >= 0; i--) {
       const pos = openPositions[i];
@@ -502,62 +522,41 @@ class MondayAutoPilotDaemon {
       const isLong = (pos.direction || 'LONG').toUpperCase() === 'LONG';
 
       let hitLiquidation = false;
-      if (pos.liquidationPrice && pos.liquidationPrice > 0) {
+      if (!pos.stopLoss && pos.liquidationPrice && pos.liquidationPrice > 0) {
         hitLiquidation = isLong ? (currentPrice <= pos.liquidationPrice) : (currentPrice >= pos.liquidationPrice);
       }
-      const hitTarget = isLong ? (currentPrice >= pos.target) : (currentPrice <= pos.target);
-      const hitStop = isLong ? (currentPrice <= pos.stopLoss) : (currentPrice >= pos.stopLoss);
+      const hitStop = pos.stopLoss ? (isLong ? (currentPrice <= pos.stopLoss) : (currentPrice >= pos.stopLoss)) : false;
+      const hitTarget = pos.target ? (isLong ? (currentPrice >= pos.target) : (currentPrice <= pos.target)) : false;
 
       if (hitLiquidation) {
-        const closed = this.paperTrader.closePosition(pos.id, 'LIQUIDATED', pos.liquidationPrice);
+        const closed = this.paperTrader.closePosition(pos.id, 'LIQUIDATED', pos.liquidationPrice, tickTsMs, { liveTick: currentPrice, activeCandle });
         if (closed) {
           const pnl = Number(closed.pnlUSD || 0);
-          this.log(`⚠️ [INSTANT LIQUIDATION HIT] ${pos.asset} ${pos.direction} at $${pos.liquidationPrice} | Margin Loss: -$${Math.abs(pnl).toFixed(2)}`, 'LIQUIDATED');
-          this.syncTradeToSupabase({
-            ...pos,
-            status: 'CLOSED',
-            result: 'LIQUIDATED',
-            exitPrice: pos.liquidationPrice,
-            pnlUSD: pnl,
-            rMultiple: -1.0
-          });
+          this.log(`⚠️ [INSTANT LIQUIDATION HIT] ${pos.asset} ${pos.direction} at $${closed.exitPrice} | Margin Loss: -$${Math.abs(pnl).toFixed(2)}`, 'LIQUIDATED');
+          this.syncTradeToSupabase(closed);
         }
-      } else if (hitTarget) {
-        const closed = this.paperTrader.closePosition(pos.id, 'WIN', pos.target);
+      } else if (hitStop) {
+        const closed = this.paperTrader.closePosition(pos.id, 'LOSS', pos.stopLoss, tickTsMs, { liveTick: currentPrice, activeCandle });
         if (closed) {
           const pnl = Number(closed.pnlUSD || 0);
-          this.log(`🎯 [INSTANT SUB-SECOND TP HIT] ${pos.asset} ${pos.direction} at $${pos.target} | Net PnL: +$${pnl.toFixed(2)} (+${closed.rMultiple || 3.0}R)`, 'SETTLED');
-          this.syncTradeToSupabase({
-            ...pos,
-            status: 'CLOSED',
-            result: 'WIN',
-            exitPrice: pos.target,
-            pnlUSD: pnl,
-            rMultiple: closed.rMultiple || 3.0
-          });
+          this.log(`🛑 [INSTANT SUB-SECOND SL HIT] ${pos.asset} ${pos.direction} at $${closed.exitPrice} | Net PnL: -$${Math.abs(pnl).toFixed(2)} (${closed.rMultiple || -1.0}R)`, 'SETTLED');
+          this.syncTradeToSupabase(closed);
         }
-        // WIN: 0 Cooldown — allow immediate continuation if fresh setup forms
-        this.cooldowns.delete(pos.asset);
+        // LOSS: Refined 3-minute structural pause (falling knife / revenge trading protection)
+        this.cooldowns.set(pos.asset, Date.now() + 180000);
         const entryStr = this.formatDynamicPrice(pos.entry);
         const targetStr = this.formatDynamicPrice(pos.target);
         const setupKey = `${pos.asset}_${pos.direction}_${entryStr}_${targetStr}`;
         this.exhaustedSetups.set(setupKey, Date.now() + 1800000);
-      } else if (hitStop) {
-        const closed = this.paperTrader.closePosition(pos.id, 'LOSS', pos.stopLoss);
+      } else if (hitTarget) {
+        const closed = this.paperTrader.closePosition(pos.id, 'WIN', pos.target, tickTsMs, { liveTick: currentPrice, activeCandle });
         if (closed) {
           const pnl = Number(closed.pnlUSD || 0);
-          this.log(`🛑 [INSTANT SUB-SECOND SL HIT] ${pos.asset} ${pos.direction} at $${pos.stopLoss} | Net PnL: -$${Math.abs(pnl).toFixed(2)} (${closed.rMultiple || -1.0}R)`, 'SETTLED');
-          this.syncTradeToSupabase({
-            ...pos,
-            status: 'CLOSED',
-            result: 'LOSS',
-            exitPrice: pos.stopLoss,
-            pnlUSD: pnl,
-            rMultiple: closed.rMultiple || -1.0
-          });
+          this.log(`🎯 [INSTANT SUB-SECOND TP HIT] ${pos.asset} ${pos.direction} at $${closed.exitPrice} | Net PnL: +$${pnl.toFixed(2)} (+${closed.rMultiple || 3.0}R)`, 'SETTLED');
+          this.syncTradeToSupabase(closed);
         }
-        // LOSS: Refined 3-minute structural pause (falling knife / revenge trading protection)
-        this.cooldowns.set(pos.asset, Date.now() + 180000);
+        // WIN: 0 Cooldown — allow immediate continuation if fresh setup forms
+        this.cooldowns.delete(pos.asset);
         const entryStr = this.formatDynamicPrice(pos.entry);
         const targetStr = this.formatDynamicPrice(pos.target);
         const setupKey = `${pos.asset}_${pos.direction}_${entryStr}_${targetStr}`;
@@ -588,8 +587,10 @@ class MondayAutoPilotDaemon {
           const data = await res.json();
           const p = parseFloat(data.price);
           if (!isNaN(p) && p > 0) {
+            const tsMs = data.time ? toEpochMs(data.time) : Date.now();
             this.livePrices[pos.asset] = p;
-            this.checkInstantPositionHit(pos.asset, p);
+            this.updateActiveCandles(pos.asset, p, tsMs);
+            this.checkInstantPositionHit(pos.asset, p, tsMs);
           }
         }
       } catch (e) {
@@ -609,14 +610,15 @@ class MondayAutoPilotDaemon {
 
       return data
         .slice(0, 60)
-        .map(c => ({
-          time: c[0],
+        .map(c => normalizeCandle({
+          time: toEpochMs(c[0]),
           low: parseFloat(c[1]),
           high: parseFloat(c[2]),
           open: parseFloat(c[3]),
           close: parseFloat(c[4]),
           volume: parseFloat(c[5])
         }))
+        .filter(Boolean)
         .sort((a, b) => a.time - b.time);
     } catch (err) {
       return this.candleCache[`${asset}_${granularity}`] || [];
@@ -632,7 +634,9 @@ class MondayAutoPilotDaemon {
       this.candleCache[`${asset}_3600`] = candles1H;
       this.candleCache[`${asset}_300`] = candles5M;
 
-      const currentPrice = this.livePrices[asset] || candles5M[candles5M.length - 1].close;
+      // Never execute against stale closed bar price; require live WebSocket price tick
+      const currentPrice = this.livePrices[asset] || 0;
+      if (!currentPrice || currentPrice <= 0) return;
 
       const relatedAsset = asset === 'BTC' ? 'ETH' : 'BTC';
       const related5M = this.candleCache[`${relatedAsset}_300`] || candles5M;
@@ -779,10 +783,15 @@ class MondayAutoPilotDaemon {
     if (alreadyOpen) return;
 
     const dir = sig.direction || 'LONG';
-    const entry = Number(sig.entry_price) || currentPrice;
+    if (!currentPrice || currentPrice <= 0) return;
     const stopLoss = Number(sig.stop_loss);
     const target = Number(sig.target_price);
-    const rr = Number(sig.rr_ratio) || 2.5;
+    // SSOT Fill Price: fill at actual live market tick inside active 5M candle, never rounded/stale sig.entry_price
+    const entry = Number(currentPrice);
+    const remRisk = Math.abs(entry - stopLoss);
+    const remReward = Math.abs(target - entry);
+    const rr = remRisk > 0 ? +(remReward / remRisk).toFixed(2) : 0;
+    if (rr < 1.5) return;
 
     // Sanity check: ensure price has not breached SL or reached TP
     if (dir === 'LONG' && (currentPrice <= stopLoss || currentPrice >= target)) return;
@@ -811,14 +820,22 @@ class MondayAutoPilotDaemon {
     let meta = {};
     try { meta = typeof sig.strategy === 'string' ? JSON.parse(sig.strategy) : (sig.strategy || {}); } catch (e) {}
 
+    const nowMs = Date.now();
+    this.updateActiveCandles(sig.asset, entry, nowMs);
+    const activeCandle = this.getActiveCandle(sig.asset, '5M');
+
     this.log(`⚡ [AUTO-PILOT DESK EXECUTION] Trade triggered from Radar Signal: ${sig.asset} ${dir}!`, 'SIGNAL');
-    this.log(`Entry: $${entry} | SL: $${stopLoss} | TP: $${target} | RR: 1:${rr} | Risk: $${riskUSD} (1.0%) | Margin: $${marginUSD}`);
+    this.log(`Entry: $${entry} (Live Tick) | SL: $${stopLoss} | TP: $${target} | RR: 1:${rr} | Risk: $${riskUSD} (1.0%) | Margin: $${marginUSD}`);
 
     const trade = this.paperTrader.executePaperTrade({
       asset: sig.asset,
       market: 'Crypto',
       direction: dir,
       entry,
+      livePrice: entry,
+      activeCandle,
+      openedAt: nowMs,
+      signalId: sig.id,
       stopLoss,
       target,
       positionSize: posSize,
@@ -834,6 +851,7 @@ class MondayAutoPilotDaemon {
       eventRisk: 'Low (Shield Verified)',
       aiReasoning: `Autonomous Radar Fill Execution. Entry: $${entry}, SL: $${stopLoss}, TP: $${target}, RR: 1:${rr}.`
     });
+    if (!trade) return;
 
     this.log(`✅ [TRADE OPENED ON DESK] ID: ${trade.id} | ${sig.asset} ${dir} | Margin: $${marginUSD}`, 'SUCCESS');
     await this.syncTradeToSupabase(trade);
@@ -868,11 +886,18 @@ class MondayAutoPilotDaemon {
     this.log(`Entry: $${currentPrice} (Live Tick) | SL: $${levels.stopLoss} | TP: $${levels.target} | RR: 1:${levels.rrRatio}`);
     this.log(`Confluence: ${strategyResult.confluenceScore}% (${strategyResult.confluenceGrade}) | Risk: $${riskUSD} (1.0%)`);
 
+    const nowMs = Date.now();
+    this.updateActiveCandles(asset, currentPrice, nowMs);
+    const activeCandle = this.getActiveCandle(asset, '5M');
+
     const trade = this.paperTrader.executePaperTrade({
       asset,
       market: 'Crypto',
       direction: dir,
       entry: currentPrice,
+      livePrice: currentPrice,
+      activeCandle,
+      openedAt: nowMs,
       stopLoss: levels.stopLoss,
       target: levels.target,
       positionSize: posSize,
@@ -886,8 +911,9 @@ class MondayAutoPilotDaemon {
       conditions: strategyResult.reasons || ['Grade A Institutional Confluence'],
       historicalContext: 'Supportive (Institutional Sweep)',
       eventRisk: 'Low (Shield Verified)',
-      aiReasoning: `Autonomous 1:${levels.rrRatio} RR execution. Entry: $${levels.entry}, SL: $${levels.stopLoss}, TP: $${levels.target}.`
+      aiReasoning: `Autonomous 1:${levels.rrRatio} RR execution. Entry: $${currentPrice}, SL: $${levels.stopLoss}, TP: $${levels.target}.`
     });
+    if (!trade) return;
 
     this.log(`✅ [TRADE OPENED] ID: ${trade.id} | ${asset} ${dir} | Margin: $${marginUSD}`, 'SUCCESS');
     await this.syncTradeToSupabase(trade);
@@ -895,6 +921,30 @@ class MondayAutoPilotDaemon {
 
   async syncTradeToSupabase(trade) {
     try {
+      const openedAtTime = toEpochMs(trade.openedAt || Date.now());
+      const closedAtTime = trade.closedAt ? toEpochMs(trade.closedAt) : (trade.status === 'CLOSED' ? Date.now() : null);
+      const fees = Number(trade.feesUSD || trade.totalFeesUSD || 0);
+      const entryFeeUSD = Number(trade.entryFeeUSD !== undefined ? trade.entryFeeUSD : +(fees / 2).toFixed(2));
+      const exitFeeUSD = Number(trade.exitFeeUSD !== undefined ? trade.exitFeeUSD : +(fees - entryFeeUSD).toFixed(2));
+      const gross = Number(trade.grossPnlUSD ?? trade.grossPnLUSD ?? (trade.pnlUSD !== undefined ? +(Number(trade.pnlUSD) + fees).toFixed(2) : 0));
+
+      const meta = {
+        strategyName: trade.strategy || '20x Isolated HTF-Trend Pullback',
+        signalId: trade.signalId || null,
+        initialStopLoss: trade.initialStopLoss || trade.stopLoss || null,
+        breakEvenLocked: !!trade.breakEvenLocked,
+        openedAt: openedAtTime,
+        closedAt: closedAtTime,
+        exitReason: trade.exitReason || (trade.result === 'WIN' ? 'TAKE_PROFIT' : (trade.result === 'LOSS' ? 'STOP_LOSS' : null)),
+        entryFeeUSD,
+        exitFeeUSD,
+        feesUSD: fees,
+        totalFeesUSD: fees,
+        brokerageFeeUSD: fees,
+        gstUSD: 0,
+        grossPnLUSD: gross
+      };
+
       const payload = {
         id: trade.id,
         user_id: this.paperTrader.userId || 'guest_autopilot',
@@ -914,7 +964,7 @@ class MondayAutoPilotDaemon {
         r_multiple: trade.rMultiple || 0,
         exit_price: trade.exitPrice || null,
         timeframe: '5M',
-        strategy: '20x Isolated HTF-Trend Pullback'
+        strategy: JSON.stringify(meta)
       };
 
       await fetch(`${SUPABASE_URL}/rest/v1/paper_trades`, {

@@ -1,5 +1,6 @@
 import { MarketAdapter } from './marketAdapter.js';
 import { isStablecoinAsset } from '../engine/signalEngine.js';
+import { toEpochMs, applyLiveTickToCandles, normalizeCandle } from '../engine/marketStateEngine.js';
 
 /**
  * Crypto Adapter for Coinbase Exchange Public Feeds (Pure USD - Zero Tether)
@@ -311,15 +312,17 @@ export class CryptoAdapter extends MarketAdapter {
         const changePercent = open > 0 ? ((last - open) / open) * 100 : 0;
 
         if (this.cache[asset]) {
+          const statsTs = Date.now();
           if (last > 0) {
             this.cache[asset].price = last;
             this.cache[asset].isLivePrice = true;
+            this.updateLatestCandle(asset, last, statsTs);
           }
           this.cache[asset].high24h = high > 0 ? high : (last * 1.02);
           this.cache[asset].low24h = low > 0 ? low : (last * 0.98);
           this.cache[asset].changePercent = changePercent;
           this.cache[asset].volume = volume;
-          this.cache[asset].lastUpdate = Date.now();
+          this.cache[asset].lastUpdate = statsTs;
         }
       }
     } catch (err) {
@@ -344,18 +347,19 @@ export class CryptoAdapter extends MarketAdapter {
         throw new Error('Empty candle data');
       }
 
-      // Coinbase candle format: [ time, low, high, open, close, volume ]
+      // Coinbase candle format: [ time (unix sec), low, high, open, close, volume ] -> Canonical UTC Epoch ms
       const candles = data
         .slice(0, 60)
-        .map(c => ({
-          time: c[0],
+        .map(c => normalizeCandle({
+          time: toEpochMs(c[0]),
           low: parseFloat(c[1]),
           high: parseFloat(c[2]),
           open: parseFloat(c[3]),
           close: parseFloat(c[4]),
           volume: parseFloat(c[5])
         }))
-        .sort((a, b) => a.time - b.time); // Sort chronologically
+        .filter(Boolean)
+        .sort((a, b) => a.time - b.time); // Sort chronologically in UTC ms
 
       this.cache[asset][timeframe] = candles;
       if (!this.cache[asset].syntheticFlags) this.cache[asset].syntheticFlags = {};
@@ -389,15 +393,15 @@ export class CryptoAdapter extends MarketAdapter {
     if (!currentPrice || currentPrice <= 0) return [];
     const count = 60;
     const intervalSec = timeframe === '1H' ? 3600 : 300;
-    const now = Math.floor(Date.now() / 1000);
+    const now = Date.now();
 
-    // Build historical candles ending EXACTLY at current live mark price without artificial drift
+    // Build historical candles in UTC Epoch ms ending EXACTLY at current live mark price without artificial drift
     let p = currentPrice;
     const volatility = currentPrice * (timeframe === '1H' ? 0.005 : 0.002);
     const revCandles = [];
 
     for (let i = 0; i < count; i++) {
-      const time = now - (i * intervalSec);
+      const time = now - (i * intervalSec * 1000);
       const close = p;
       // Zero-mean balanced delta (no directional bias)
       const delta = (Math.random() - 0.5) * volatility;
@@ -434,6 +438,8 @@ export class CryptoAdapter extends MarketAdapter {
           if (msg.type === 'ticker' && msg.product_id && msg.price) {
             const asset = msg.product_id.replace('-USD', '');
             const price = parseFloat(msg.price);
+            if (!Number.isFinite(price) || price <= 0) return;
+            const tickTsMs = msg.time ? toEpochMs(msg.time) : Date.now();
             const open24h = parseFloat(msg.open_24h || msg.price);
             const high24h = parseFloat(msg.high_24h || price);
             const low24h = parseFloat(msg.low_24h || price);
@@ -450,7 +456,7 @@ export class CryptoAdapter extends MarketAdapter {
                 volume,
                 '1H': [],
                 '5M': [],
-                lastUpdate: Date.now()
+                lastUpdate: tickTsMs
               };
             } else {
               this.cache[asset].price = price;
@@ -459,9 +465,9 @@ export class CryptoAdapter extends MarketAdapter {
               this.cache[asset].low24h = low24h;
               this.cache[asset].changePercent = changePercent;
               this.cache[asset].volume = volume;
-              this.cache[asset].lastUpdate = Date.now();
-              this.updateLatestCandle(asset, price);
+              this.cache[asset].lastUpdate = tickTsMs;
             }
+            this.updateLatestCandle(asset, price, tickTsMs);
 
             const marketItem = this.marketMap ? this.marketMap.get(asset) : this.allMarkets.find(m => m.baseAsset === asset);
             if (marketItem) {
@@ -473,7 +479,7 @@ export class CryptoAdapter extends MarketAdapter {
               marketItem.volume = volume;
             }
 
-            // Emit live tick to subscribers immediately!
+            // Emit live tick + atomic SSOT candle state to subscribers immediately
             if (this.subscribers.has(asset) || this.subscribers.has('*')) {
               this.emit(asset, {
                 asset,
@@ -483,7 +489,10 @@ export class CryptoAdapter extends MarketAdapter {
                 changePercent,
                 volume,
                 source: 'Coinbase-WS',
-                timestamp: Date.now()
+                isLivePrice: true,
+                timestamp: tickTsMs,
+                candle5M: this.getActiveCandle(asset, '5M'),
+                candle1H: this.getActiveCandle(asset, '1H')
               });
             }
           }
@@ -554,16 +563,26 @@ export class CryptoAdapter extends MarketAdapter {
     }
   }
 
-  updateLatestCandle(asset, price) {
+  updateLatestCandle(asset, price, timestampMs = Date.now()) {
+    if (!this.cache[asset]) return null;
+    let active5M = null;
     for (const tf of ['1H', '5M']) {
-      const candles = this.cache[asset][tf];
-      if (candles && candles.length > 0) {
-        const lastCandle = candles[candles.length - 1];
-        lastCandle.close = price;
-        if (price > lastCandle.high) lastCandle.high = price;
-        if (price < lastCandle.low) lastCandle.low = price;
-      }
+      if (!Array.isArray(this.cache[asset][tf])) this.cache[asset][tf] = [];
+      // Only roll/update real (non-synthetic) bars or empty buffers; never cement synthetic noise as real bars
+      const isSynth = this.cache[asset].syntheticFlags?.[tf] === true;
+      if (isSynth && this.cache[asset][tf].length > 0) continue;
+      const updated = applyLiveTickToCandles(this.cache[asset][tf], price, timestampMs, tf);
+      if (tf === '5M') active5M = updated;
     }
+    return active5M;
+  }
+
+  getActiveCandle(asset, timeframe = '5M') {
+    const cached = this.cache[asset];
+    if (!cached || cached.syntheticFlags?.[timeframe] === true) return null;
+    const arr = cached[timeframe];
+    if (!Array.isArray(arr) || arr.length === 0) return null;
+    return arr[arr.length - 1];
   }
 
   async getHistoricalCandles(asset, timeframe) {

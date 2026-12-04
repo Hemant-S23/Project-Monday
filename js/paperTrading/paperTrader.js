@@ -3,6 +3,8 @@
  * Manages virtual account, active positions, automated journal recording,
  * and comprehensive performance analytics (Win Rate, Total R, Profit Factor, Drawdown).
  */
+import { toEpochMs, applyLiveTickToCandles, resolveFillWithinCandle, assertPriceWithinCandle } from '../engine/marketStateEngine.js';
+
 // Delta Exchange Futures Fee Matrix (Standard Tier-1 Derivatives)
 export const DELTA_FEE_RATES = {
   TAKER: 0.0005, // 0.05% for Market / Taker orders
@@ -18,6 +20,16 @@ export class PaperTrader {
     this.openPositions = [];
     this.balance = initialBalance;
     this.onTradeCloseCallback = null;
+    this.candleProvider = null;
+    this.tickProvider = null;
+  }
+
+  setCandleProvider(providerFn) {
+    this.candleProvider = typeof providerFn === 'function' ? providerFn : null;
+  }
+
+  setTickProvider(providerFn) {
+    this.tickProvider = typeof providerFn === 'function' ? providerFn : null;
   }
 
   setUser(userId) {
@@ -118,14 +130,29 @@ export class PaperTrader {
       }
     }
 
+    const openedAtMs = toEpochMs(tradeData.openedAt || Date.now());
+    const liveTick = Number(tradeData.livePrice || (this.tickProvider ? this.tickProvider(asset) : 0) || 0);
+    const activeCandle = tradeData.activeCandle || (this.candleProvider ? this.candleProvider(asset, '5M') : null);
+    if (activeCandle && liveTick > 0) {
+      applyLiveTickToCandles([activeCandle], liveTick, openedAtMs, '5M');
+    }
+    const verifiedEntry = activeCandle
+      ? resolveFillWithinCandle(entryNum, liveTick || entryNum, activeCandle)
+      : entryNum;
+    const entryGuard = assertPriceWithinCandle(activeCandle, verifiedEntry, `ENTRY:${asset}`);
+    if (!entryGuard.ok) {
+      console.error(entryGuard.reason);
+      return null;
+    }
+
     const userTag = (this.userId && this.userId !== 'default' && this.userId !== 'guest_autopilot') 
       ? this.userId.slice(0, 6) 
       : 'GST';
     const tradeSeq = String(this.trades.length + this.openPositions.length + 1).padStart(3, '0');
-    const tradeId = (tradeData && tradeData.id) ? tradeData.id : `TRD-${userTag}-${Date.now().toString(36).toUpperCase()}-${tradeSeq}`;
+    const tradeId = (tradeData && tradeData.id) ? tradeData.id : `TRD-${userTag}-${openedAtMs.toString(36).toUpperCase()}-${tradeSeq}`;
     const lev = Math.max(1, Number(leverage) || 1);
     const posSize = Number(positionSize) || 0;
-    const notional = notionalUSD !== null ? Number(notionalUSD) : +(entryNum * posSize).toFixed(2);
+    const notional = notionalUSD !== null ? Number(notionalUSD) : +(verifiedEntry * posSize).toFixed(2);
     const margin = marginUSD !== null ? Number(marginUSD) : +(notional / lev).toFixed(2);
 
     // Delta Exchange Entry Fee (0.05% Taker on Notional)
@@ -134,9 +161,9 @@ export class PaperTrader {
     const estTotalFeesUSD = +(entryFeeUSD + estExitFeeUSD).toFixed(2);
 
     // Resilient fallback calculations for risk, reward, and RR ratio
-    const calculatedRisk = (stopLoss && Number(entry)) ? Math.abs(Number(entry) - Number(stopLoss)) * posSize : (margin || 20);
+    const calculatedRisk = (stopLoss && verifiedEntry) ? Math.abs(verifiedEntry - Number(stopLoss)) * posSize : (margin || 20);
     const safeRiskUSD = Number.isFinite(Number(riskUSD)) ? Number(riskUSD) : calculatedRisk;
-    const calculatedReward = (target && Number(entry)) ? Math.abs(Number(target) - Number(entry)) * posSize : (safeRiskUSD * 2);
+    const calculatedReward = (target && verifiedEntry) ? Math.abs(Number(target) - verifiedEntry) * posSize : (safeRiskUSD * 2);
     const safeRewardUSD = Number.isFinite(Number(rewardUSD)) ? Number(rewardUSD) : calculatedReward;
     const safeRRRatio = Number.isFinite(Number(rrRatio)) ? Number(rrRatio) : (safeRiskUSD > 0 ? +(safeRewardUSD / safeRiskUSD).toFixed(2) : 2);
 
@@ -145,7 +172,7 @@ export class PaperTrader {
       market,
       asset,
       direction: (direction || 'LONG').toUpperCase(),
-      entry: Number(entry),
+      entry: verifiedEntry,
       stopLoss: Number(stopLoss),
       initialStopLoss: Number(stopLoss),
       breakEvenLocked: false,
@@ -163,7 +190,7 @@ export class PaperTrader {
       rewardUSD: +safeRewardUSD.toFixed(2),
       rrRatio: +safeRRRatio.toFixed(2),
       status: 'OPEN',
-      currentPrice: Number(entry),
+      currentPrice: verifiedEntry,
       unrealizedGrossPnlUSD: 0,
       unrealizedPnlUSD: -estTotalFeesUSD,
       unrealizedR: safeRiskUSD > 0 ? +((-estTotalFeesUSD) / safeRiskUSD).toFixed(2) : 0,
@@ -174,7 +201,7 @@ export class PaperTrader {
       historicalContext,
       eventRisk,
       aiReasoning,
-      openedAt: Date.now()
+      openedAt: openedAtMs
     };
 
     this.openPositions.push(newPosition);
@@ -182,13 +209,19 @@ export class PaperTrader {
     return newPosition;
   }
 
-  updateLivePositions(currentPrices) {
+  updateLivePositions(currentPrices, timestampMs = Date.now()) {
     const closedList = [];
+    const tickTsMs = toEpochMs(timestampMs);
 
     this.openPositions.forEach(pos => {
       const livePrice = Number(currentPrices[pos.asset]);
       if (!livePrice || !isFinite(livePrice) || livePrice <= 0) return;
       if (pos.entry > 0 && (livePrice > pos.entry * 3 || livePrice < pos.entry * 0.25)) return;
+
+      const activeCandle = this.candleProvider ? this.candleProvider(pos.asset, '5M') : null;
+      if (activeCandle) {
+        applyLiveTickToCandles([activeCandle], livePrice, tickTsMs, '5M');
+      }
 
       pos.currentPrice = livePrice;
       const isLong = pos.direction === 'LONG';
@@ -255,21 +288,21 @@ export class PaperTrader {
       }
 
       if (hitStop) {
-        const closed = this.closePosition(pos.id, 'LOSS', pos.stopLoss, Date.now());
-        closedList.push({ pos: closed || pos, result: 'LOSS', price: pos.stopLoss });
+        const closed = this.closePosition(pos.id, 'LOSS', pos.stopLoss, tickTsMs, { liveTick: livePrice, activeCandle });
+        if (closed) closedList.push({ pos: closed, result: 'LOSS', price: closed.exitPrice });
       } else if (hitTarget) {
-        const closed = this.closePosition(pos.id, 'WIN', pos.target, Date.now());
-        closedList.push({ pos: closed || pos, result: 'WIN', price: pos.target });
+        const closed = this.closePosition(pos.id, 'WIN', pos.target, tickTsMs, { liveTick: livePrice, activeCandle });
+        if (closed) closedList.push({ pos: closed, result: 'WIN', price: closed.exitPrice });
       } else if (hitLiquidation) {
-        const closed = this.closePosition(pos.id, 'LIQUIDATED', pos.liquidationPrice, Date.now());
-        closedList.push({ pos: closed || pos, result: 'LIQUIDATED', price: pos.liquidationPrice });
+        const closed = this.closePosition(pos.id, 'LIQUIDATED', pos.liquidationPrice, tickTsMs, { liveTick: livePrice, activeCandle });
+        if (closed) closedList.push({ pos: closed, result: 'LIQUIDATED', price: closed.exitPrice });
       }
     });
 
     return closedList;
   }
 
-  closePosition(tradeId, resultType = 'MANUAL', exitPrice = null, exitTimestamp = null) {
+  closePosition(tradeId, resultType = 'MANUAL', exitPrice = null, exitTimestamp = null, options = {}) {
     const index = this.openPositions.findIndex(p => p.id === tradeId);
     if (index === -1) return null;
 
@@ -306,45 +339,58 @@ export class PaperTrader {
       canonicalReason = 'STOP_LOSS';
     }
 
-    // STRICT LIMIT / STOP FILL EXECUTION (Exchange Order Book Standards)
-    // When Take Profit hits (WIN), the Limit Order fills strictly at the target price (pos.target).
-    // When Stop Loss hits (LOSS), the Stop Order fills at the planned stop loss level (pos.stopLoss).
-    // When Liquidated, exit price is pos.liquidationPrice.
-    let actualExit;
+    // Resolve fill strictly inside active candle [low, high] (prevents ghost SL/TP outside candle range)
+    const closedAtMs = toEpochMs(exitTimestamp !== null ? exitTimestamp : Date.now());
+    const liveTickRef = Number(options.liveTick ?? exitPrice ?? pos.currentPrice ?? pos.entry);
+    const activeCandle = options.activeCandle || (this.candleProvider ? this.candleProvider(pos.asset, '5M') : null);
+    if (activeCandle && liveTickRef > 0) {
+      applyLiveTickToCandles([activeCandle], liveTickRef, closedAtMs, '5M');
+    }
+
+    let desiredExit;
     if (baseResult === 'WIN' && pos.target) {
-      actualExit = Number(pos.target);
+      desiredExit = Number(pos.target);
     } else if (baseResult === 'LOSS' && pos.stopLoss) {
-      actualExit = Number(pos.stopLoss);
+      desiredExit = Number(pos.stopLoss);
     } else if (baseResult === 'LIQUIDATED' && pos.liquidationPrice) {
-      actualExit = Number(pos.liquidationPrice);
+      desiredExit = Number(pos.liquidationPrice);
     } else {
-      actualExit = exitPrice !== null ? Number(exitPrice) : Number(pos.currentPrice || pos.entry);
+      desiredExit = exitPrice !== null ? Number(exitPrice) : Number(pos.currentPrice || pos.entry);
     }
     const isLong = pos.direction === 'LONG';
 
     // EXCHANGE ORDER-BOOK & SLIPPAGE GUARD:
-    // For MANUAL or CIRCUIT_BREAKER (Structural Invalidation / Shield) exits,
-    // a resting Stop Loss or Take Profit on the exchange book caps the fill price.
+    // For MANUAL or CIRCUIT_BREAKER exits, resting SL/TP caps the fill price.
     if (baseResult !== 'WIN' && baseResult !== 'LOSS' && baseResult !== 'LIQUIDATED') {
-      if (!actualExit || !isFinite(actualExit) || actualExit <= 0) {
-        actualExit = Number(pos.currentPrice || pos.entry);
+      if (!desiredExit || !isFinite(desiredExit) || desiredExit <= 0) {
+        desiredExit = Number(pos.currentPrice || pos.entry);
       }
       if (pos.stopLoss) {
         const slNum = Number(pos.stopLoss);
-        if (slNum > 0 && (isLong ? actualExit < slNum : actualExit > slNum)) {
-          actualExit = slNum;
+        if (slNum > 0 && (isLong ? desiredExit < slNum : desiredExit > slNum)) {
+          desiredExit = slNum;
           baseResult = 'LOSS';
           canonicalReason = 'STOP_LOSS';
         }
       }
       if (pos.target) {
         const tpNum = Number(pos.target);
-        if (tpNum > 0 && (isLong ? actualExit > tpNum : actualExit < tpNum)) {
-          actualExit = tpNum;
+        if (tpNum > 0 && (isLong ? desiredExit > tpNum : desiredExit < tpNum)) {
+          desiredExit = tpNum;
           baseResult = 'WIN';
           canonicalReason = 'TAKE_PROFIT';
         }
       }
+    }
+
+    let actualExit = activeCandle
+      ? resolveFillWithinCandle(desiredExit, liveTickRef, activeCandle)
+      : desiredExit;
+    const exitGuard = assertPriceWithinCandle(activeCandle, actualExit, `EXIT:${pos.asset}:${pos.id}`);
+    if (!exitGuard.ok) {
+      console.error(exitGuard.reason);
+      this.openPositions.splice(index, 0, pos);
+      return null;
     }
 
     const priceDelta = isLong ? (actualExit - pos.entry) : (pos.entry - actualExit);
@@ -426,7 +472,7 @@ export class PaperTrader {
       rMultiple,
       savedRiskR,
       savedRiskUSD,
-      closedAt: exitTimestamp !== null ? exitTimestamp : Date.now()
+      closedAt: closedAtMs
     };
 
     this.balance = postTradeBalance;
@@ -529,25 +575,28 @@ export class PaperTrader {
         }
 
         const isLong = (pos.direction || 'LONG').toUpperCase() === 'LONG';
-        const openedTime = pos.openedAt || (Date.now() - 86400000);
+        const openedTime = toEpochMs(pos.openedAt || (Date.now() - 86400000));
         let hitResult = null;
         let hitPrice = null;
         let hitTime = null;
+        let hitCandle = null;
 
         if (candles && candles.length > 0) {
           // Only inspect 5M candles that started strictly AT or AFTER position open (never pre-entry wicks)
-          const relevantCandles = candles.filter(c => c.time >= openedTime);
+          const relevantCandles = candles.filter(c => toEpochMs(c.time) >= openedTime);
           const initSl = Number(pos.initialStopLoss || pos.stopLoss || 0);
           const initRiskDist = initSl > 0 ? Math.abs(pos.entry - initSl) : 0;
 
           for (const candle of relevantCandles) {
+            const candleMs = toEpochMs(candle.time);
             // 1. Check Stop Loss FIRST (Protective stop order sitting on book triggers before liquidation)
             if (pos.stopLoss) {
               const stopHit = isLong ? (candle.low <= pos.stopLoss) : (candle.high >= pos.stopLoss);
               if (stopHit) {
                 hitResult = 'LOSS';
-                hitPrice = pos.stopLoss;
-                hitTime = candle.time;
+                hitPrice = resolveFillWithinCandle(pos.stopLoss, candle.open, candle);
+                hitTime = candleMs;
+                hitCandle = candle;
                 break;
               }
             }
@@ -557,8 +606,9 @@ export class PaperTrader {
               const targetHit = isLong ? (candle.high >= pos.target) : (candle.low <= pos.target);
               if (targetHit) {
                 hitResult = 'WIN';
-                hitPrice = pos.target;
-                hitTime = candle.time;
+                hitPrice = resolveFillWithinCandle(pos.target, candle.open, candle);
+                hitTime = candleMs;
+                hitCandle = candle;
                 break;
               }
             }
@@ -588,8 +638,9 @@ export class PaperTrader {
               const liqHit = isLong ? (candle.low <= pos.liquidationPrice) : (candle.high >= pos.liquidationPrice);
               if (liqHit) {
                 hitResult = 'LIQUIDATED';
-                hitPrice = pos.liquidationPrice;
-                hitTime = candle.time;
+                hitPrice = resolveFillWithinCandle(pos.liquidationPrice, candle.open, candle);
+                hitTime = candleMs;
+                hitCandle = candle;
                 break;
               }
             }
@@ -601,24 +652,28 @@ export class PaperTrader {
         if (!hitResult && canTrustLive && typeof cryptoAdapter.getCurrentPrice === 'function') {
           const livePrice = Number(cryptoAdapter.getCurrentPrice(cleanAsset) || 0);
           if (livePrice > 0) {
+            const nowMs = Date.now();
+            const liveCandle = typeof cryptoAdapter.getActiveCandle === 'function' ? cryptoAdapter.getActiveCandle(cleanAsset, '5M') : null;
             const hitStop = pos.stopLoss ? (isLong ? (livePrice <= pos.stopLoss) : (livePrice >= pos.stopLoss)) : false;
             const hitTarget = pos.target ? (isLong ? (livePrice >= pos.target) : (livePrice <= pos.target)) : false;
 
             if (hitStop) {
               hitResult = 'LOSS';
-              hitPrice = pos.stopLoss;
-              hitTime = Date.now();
+              hitPrice = resolveFillWithinCandle(pos.stopLoss, livePrice, liveCandle);
+              hitTime = nowMs;
+              hitCandle = liveCandle;
             } else if (hitTarget) {
               hitResult = 'WIN';
-              hitPrice = pos.target;
-              hitTime = Date.now();
+              hitPrice = resolveFillWithinCandle(pos.target, livePrice, liveCandle);
+              hitTime = nowMs;
+              hitCandle = liveCandle;
             }
           }
         }
 
         if (hitResult && hitPrice !== null && hitTime !== null) {
           console.log(`[PaperTrader] Downtime Catch-Up: ${pos.asset} ${pos.direction} resolved with ${hitResult} at ${new Date(hitTime).toLocaleTimeString()} (Price: $${hitPrice})`);
-          const closed = this.closePosition(pos.id, hitResult, hitPrice, hitTime);
+          const closed = this.closePosition(pos.id, hitResult, hitPrice, hitTime, { liveTick: hitPrice, activeCandle: hitCandle });
           if (closed) {
             closed.downtimeCatchup = true;
             resolvedTrades.push(closed);

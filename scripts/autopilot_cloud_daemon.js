@@ -17,7 +17,9 @@ import {
   toEpochMs,
   normalizeCandle,
   resolveFillWithinCandle,
-  assertPriceWithinCandle
+  assertPriceWithinCandle,
+  computeRiskSyncedSizing,
+  computeDailyDrawdownStatus
 } from '../js/engine/marketStateEngine.js';
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co').trim();
@@ -216,9 +218,10 @@ async function main() {
         break;
       }
       if (!breakEvenLocked && initRiskDist > 0 && entry > 0) {
-        const reachedOneR = isLong ? (c.high >= entry + initRiskDist) : (c.low <= entry - initRiskDist);
-        if (reachedOneR) {
-          const beRaw = isLong ? (entry * 1.0012) : (entry * 0.9988);
+        const beTriggerDist = initRiskDist * 1.4;
+        const reachedBeTrigger = isLong ? (c.high >= entry + beTriggerDist) : (c.low <= entry - beTriggerDist);
+        if (reachedBeTrigger) {
+          const beRaw = isLong ? (entry * 1.0025) : (entry * 0.9975);
           const beLevel = entry >= 1000 ? +beRaw.toFixed(2) : (entry >= 1 ? +beRaw.toFixed(4) : +beRaw.toFixed(6));
           const tightens = isLong ? (beLevel > sl && beLevel < tp) : (beLevel < sl && beLevel > tp);
           if (tightens) {
@@ -246,9 +249,10 @@ async function main() {
         exitCandle = market.latestCandle;
         exitTimestampMs = Date.now();
       } else if (!breakEvenLocked && initRiskDist > 0 && entry > 0) {
-        const reachedOneR = isLong ? (market.price >= entry + initRiskDist) : (market.price <= entry - initRiskDist);
-        if (reachedOneR) {
-          const beRaw = isLong ? (entry * 1.0012) : (entry * 0.9988);
+        const beTriggerDist = initRiskDist * 1.4;
+        const reachedBeTrigger = isLong ? (market.price >= entry + beTriggerDist) : (market.price <= entry - beTriggerDist);
+        if (reachedBeTrigger) {
+          const beRaw = isLong ? (entry * 1.0025) : (entry * 0.9975);
           const beLevel = entry >= 1000 ? +beRaw.toFixed(2) : (entry >= 1 ? +beRaw.toFixed(4) : +beRaw.toFixed(6));
           const tightens = isLong ? (beLevel > sl && beLevel < tp) : (beLevel < sl && beLevel > tp);
           if (tightens) {
@@ -367,6 +371,12 @@ async function main() {
   }
 
   // 4. Evaluate SIGNAL_ACTIVE rows for new Auto-Pilot entries
+  const dailyGuard = computeDailyDrawdownStatus(closedTrades, Date.now(), -3.0, 12);
+  if (dailyGuard.paused) {
+    console.log(`[Cloud Auto-Pilot] Capital Protection Pause: ${dailyGuard.reason}`);
+    return;
+  }
+
   if (stillOpen.length >= settings.maxTrades) {
     console.log(`[Cloud Auto-Pilot] Max ${settings.maxTrades} trades open (${stillOpen.length}). No new entries.`);
     return;
@@ -439,14 +449,23 @@ async function main() {
     const remRisk = Math.abs(curPrice - sl);
     const remReward = Math.abs(tp - curPrice);
     const remRR = remRisk > 0 ? +(remReward / remRisk).toFixed(2) : 0;
-    if (chasedPct > 0.35 || remRR < 1.5) continue;
+    const minReqRR = Number(settings.minRR) || 2.0;
+    if (chasedPct > 0.30 || remRR < minReqRR) continue;
 
     const entry = curPrice;
     const now = Date.now();
     const tradeId = `TRD-${userId.slice(0, 6)}-${now.toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`;
-    const { notional, posSize } = computePositionSize(settings.marginUSD, settings.leverage, entry);
+    const totalRealized = closedTrades.reduce((s, t) => s + (Number(t.pnl_usd) || 0), 0);
+    const liveBal = Math.max(200, 2000 + totalRealized);
+    const { notional, posSize, actualRiskUSD } = computeRiskSyncedSizing({
+      marginUSD: settings.marginUSD,
+      leverage: settings.leverage,
+      entryPrice: entry,
+      stopLossPrice: sl,
+      accountBalance: liveBal
+    });
     const rr = remRR;
-    const rewardUSD = +(settings.marginUSD * rr).toFixed(2);
+    const rewardUSD = +(actualRiskUSD * rr).toFixed(2);
     const entryFeeEst = +(notional * 0.0005).toFixed(2);
     const estFee = +(entryFeeEst * 2).toFixed(2);
 
@@ -476,7 +495,7 @@ async function main() {
       stop_loss: sl,
       target_price: tp,
       position_size: posSize,
-      risk_usd: settings.marginUSD,
+      risk_usd: actualRiskUSD,
       reward_usd: rewardUSD,
       rr_ratio: rr,
       status: 'OPEN',

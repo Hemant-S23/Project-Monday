@@ -265,15 +265,16 @@ export class PaperTrader {
       pos.unrealizedR = Number(pos.riskUSD) > 0 ? +(grossPnl / pos.riskUSD).toFixed(2) : 0;
       pos.roePercent = Number(pos.marginUSD) > 0 ? +((grossPnl / pos.marginUSD) * 100).toFixed(1) : 0;
 
-      // 0. Institutional +1.0 Structural R Breakeven Stop Lock (covers 0.12% fees so winners never turn into -1R losses)
+      // 0. Institutional +1.4 Structural R Profit-Protect Breakeven Lock (+0.25% covers 0.10% fees while letting winners breathe to TP)
       const initSl = Number(pos.initialStopLoss || pos.stopLoss || 0);
       const initRiskDist = initSl > 0 ? Math.abs(pos.entry - initSl) : 0;
       if (!pos.breakEvenLocked && initRiskDist > 0 && pos.entry > 0) {
-        const reachedOneR = isLong
-          ? (livePrice >= pos.entry + initRiskDist)
-          : (livePrice <= pos.entry - initRiskDist);
-        if (reachedOneR) {
-          const beRaw = isLong ? (pos.entry * 1.0012) : (pos.entry * 0.9988);
+        const beTriggerDist = initRiskDist * 1.4;
+        const reachedBeTrigger = isLong
+          ? (livePrice >= pos.entry + beTriggerDist)
+          : (livePrice <= pos.entry - beTriggerDist);
+        if (reachedBeTrigger) {
+          const beRaw = isLong ? (pos.entry * 1.0025) : (pos.entry * 0.9975);
           const decimals = pos.entry >= 1000 ? 2 : (pos.entry >= 1 ? 4 : (pos.entry >= 0.01 ? 6 : 8));
           const beLevel = +beRaw.toFixed(decimals);
           const tightensSL = pos.target
@@ -628,13 +629,14 @@ export class PaperTrader {
               }
             }
 
-            // 3. After candle survives without SL, promote SL to +0.12% Breakeven if +1.0R structural reached
+            // 3. After candle survives without SL, promote SL to +0.25% Profit-Protect BE if +1.4R structural reached
             if (!pos.breakEvenLocked && initRiskDist > 0 && pos.entry > 0) {
-              const reachedOneR = isLong
-                ? (candle.high >= pos.entry + initRiskDist)
-                : (candle.low <= pos.entry - initRiskDist);
-              if (reachedOneR) {
-                const beRaw = isLong ? (pos.entry * 1.0012) : (pos.entry * 0.9988);
+              const beTriggerDist = initRiskDist * 1.4;
+              const reachedBeTrigger = isLong
+                ? (candle.high >= pos.entry + beTriggerDist)
+                : (candle.low <= pos.entry - beTriggerDist);
+              if (reachedBeTrigger) {
+                const beRaw = isLong ? (pos.entry * 1.0025) : (pos.entry * 0.9975);
                 const decimals = pos.entry >= 1000 ? 2 : (pos.entry >= 1 ? 4 : (pos.entry >= 0.01 ? 6 : 8));
                 const beLevel = +beRaw.toFixed(decimals);
                 const tightens = pos.target

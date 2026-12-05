@@ -158,8 +158,10 @@ export class NewsContextEngine {
             };
           });
 
-          // Check if any recent article (within last 2 hours) is an urgent shock
-          const systemicShockPattern = /\b(flash\s*crash|trading\s*halt|emergency\s*rate|emergency\s*cut|war\s*declared|missile\s*strike|sanctions\s*imposed|binance|coinbase|tether|usdt|usdc|ftx)\b/i;
+          // Check if any recent article (within last 2 hours) is an EXTREME existential/systemic crisis
+          // Routine headlines mentioning "binance", "coinbase", or "sec" must NEVER panic-kill all open trades!
+          const systemicShockPattern = /\b(flash\s*crash|trading\s*halt|emergency\s*rate|emergency\s*cut|war\s*declared|missile\s*strike|sanctions\s*imposed|tether\s*depeg|usdc\s*depeg|binance\s*(hack|insolven|bankrupt)|coinbase\s*(hack|insolven|bankrupt)|exchange\s*(insolven|bankrupt))\b/i;
+          const severeExistentialPattern = /\b(hack|hacked|exploit|exploited|insolvent|insolvency|bankrupt|bankruptcy|depeg|depegged|trading\s*halt|flash\s*crash)\b/i;
           const knownCoins = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'NEAR', 'ARB', 'OP', 'SUI', 'APT', 'INJ', 'UNI', 'LTC', 'BCH', 'SHIB', 'PEPE', 'GRT', 'AXS', 'IO'];
 
           for (const art of this.liveRssArticles.slice(0, 3)) {
@@ -173,12 +175,13 @@ export class NewsContextEngine {
               const isSystemic = systemicShockPattern.test(titleLower);
               const matchedCoins = knownCoins.filter(c => new RegExp(`\\b${c}\\b`, 'i').test(art.title));
               if (!isSystemic && matchedCoins.length === 0) {
-                // Unrelated DeFi/small-cap headline: do not globally halt all coins
                 continue;
               }
+              const isSevereCrash = isSystemic || severeExistentialPattern.test(titleLower);
               shocks.push({
                 ...art,
                 isShock: true,
+                isSevereCrash,
                 riskLevel: 'High',
                 affectedAssets: isSystemic ? ['BTC', 'ETH', 'SOL', 'Crypto'] : matchedCoins,
                 title: `🚨 BREAKING: ${art.title}`
@@ -214,6 +217,7 @@ export class NewsContextEngine {
               title: `⚡ VOLATILITY EXPANSION: BTC 24h Range ${pct >= 0 ? '+' : ''}${pct}% ($${volBillion}B Volume)`,
               category: 'Market Structure Shock',
               impact: 'Market Moving',
+              isSevereCrash: Math.abs(pct) >= 9.0,
               riskLevel: Math.abs(pct) >= 9.0 ? 'High' : 'Medium',
               timestamp: now,
               timeWindow: 'Just now (Realtime)',
@@ -348,6 +352,7 @@ export class NewsContextEngine {
     const activeShockIds = new Set((this.activeShockEvents || []).map(s => s.id));
     const matchedShock = relevant.find(e => e.riskLevel === 'High' && activeShockIds.has(e.id));
     const hasShock = !!matchedShock;
+    const isSevereMarketCrash = !!(matchedShock && matchedShock.isSevereCrash);
 
     // 2. Scheduled High-Impact Event Danger Zone (Upcoming scheduled release within next 15m or released <5m ago)
     const imminentHighEvent = relevant.find(e => {
@@ -367,6 +372,7 @@ export class NewsContextEngine {
         level: 'High',
         badge: 'High Event Risk (Shield Active)',
         isShieldTriggered: true,
+        isSevereMarketCrash,
         summary: `🚨 ${shockTitle} is active or imminent (within 15m). Hyper-sensitive event shield engaged to protect capital against news slippage.`,
         activeEvents: relevant,
         lastUpdated: now

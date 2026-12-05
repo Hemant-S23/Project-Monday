@@ -11,7 +11,7 @@ import { ChartManager } from './ui/chartManager.js';
 import { TerminalUI } from './ui/terminalUI.js';
 import { AuthManager } from './auth/authManager.js';
 import { SignalEngine, classifyClosedSignalOutcome, isStablecoinAsset } from './engine/signalEngine.js';
-import { toEpochMs } from './engine/marketStateEngine.js';
+import { toEpochMs, computeRiskSyncedSizing, computeDailyDrawdownStatus } from './engine/marketStateEngine.js';
 
 /**
  * Main Application Orchestrator
@@ -1466,7 +1466,8 @@ class App {
           const isWin = result === 'WIN';
           if (!isWin) {
             // REFINED COOLDOWN: 3-minute structural pause on LOSS (falling-knife / revenge trading guard)
-            this.setAssetCooldown(pos.asset, pos.direction, 3 * 60 * 1000);
+            // 20-minute structural pause on LOSS to eliminate churn & fee bleed
+            this.setAssetCooldown(pos.asset, pos.direction, 20 * 60 * 1000);
           } else {
             // On WIN: 0 Cooldown — allow immediate trend continuation if fresh setup forms
             if (this.assetCooldowns) {
@@ -1857,15 +1858,15 @@ class App {
         let triggerDetail = '';
 
         // -------------------------------------------------------------
-        // TRIGGER 1: Breaking Shock Catalyst / Event Risk Shield (never kill profitable positions)
+        // TRIGGER 1: Extreme Market Crash / Exchange Insolvency ONLY (Never panic-cut on routine RSS keywords!)
         // -------------------------------------------------------------
         const apSettings = this.getAutoPilotSettings ? this.getAutoPilotSettings() : {};
         const eventRisk = this.newsEngine.getOverallEventRisk(pos.asset, 'Crypto');
-        if (apSettings.eventShieldEnabled !== false && eventRisk && eventRisk.isShieldTriggered && tradeAgeMs >= 60000) {
+        if (apSettings.eventShieldEnabled !== false && eventRisk && eventRisk.isSevereMarketCrash === true && tradeAgeMs >= 60000) {
           if (currentR <= 0) {
             triggerReason = 'SHIELD_EMERGENCY';
-            triggerTitle = '🛡️ Shield Circuit Breaker Activated';
-            triggerDetail = `Acute market shock detected for ${pos.asset}. Exited before Stop Loss at ${currentR.toFixed(2)}R.`;
+            triggerTitle = '🛡️ Severe Market Shock Circuit Breaker';
+            triggerDetail = `Verified acute market crash / systemic shock detected for ${pos.asset}. Exited at ${currentR.toFixed(2)}R.`;
           }
         }
 
@@ -1890,39 +1891,36 @@ class App {
         }
 
         // -------------------------------------------------------------
-        // TRIGGER 3: Confirmed Structural Shift (MSS Invalidation)
-        // Requires trade maturity (>45s), live 5M candles (non-synthetic), and bounded drawdown (-0.35R to -0.92R)
+        // TRIGGER 3: Deep Confirmed Structural Breakdown (MSS Invalidation)
+        // Requires mature trade (>=10m) & deeper closed-candle break (-0.65R to -0.92R) so valid pullbacks aren't choked!
         // -------------------------------------------------------------
         const isSynthetic5M = adapter.cache?.[pos.asset]?.syntheticFlags?.['5M'] === true;
         const priceMovePct = pos.entry > 0 ? Math.abs(livePrice - pos.entry) / pos.entry : 0;
-        if (!triggerReason && !isSynthetic5M && priceMovePct <= 0.20 && currentR <= -0.35 && currentR >= -0.92 && tradeAgeMs >= 45000) {
+        if (!triggerReason && !isSynthetic5M && priceMovePct <= 0.20 && currentR <= -0.65 && currentR >= -0.92 && tradeAgeMs >= 600000) {
           try {
             const candles5M = await adapter.getHistoricalCandles(pos.asset, '5M');
             if (candles5M && candles5M.length >= 20) {
               const closes = candles5M.map(c => c.close);
               const ema20 = this.strategyEngine.calculateEMA(closes, 20);
-              // Confirmed closed candle is index length - 2 (avoids premature wick-outs on live forming candle)
+              // Confirmed closed candle ONLY (never forming candle noise)
               const closedCandle = candles5M[candles5M.length - 2];
-              const lastCandle = candles5M[candles5M.length - 1];
 
               if (isLong) {
-                // Must have confirmed candle close below EMA20 AND live price continuing below EMA20
-                if ((closedCandle.close < ema20 || lastCandle.close < ema20) && livePrice < ema20) {
-                  const swingLow3 = Math.min(...candles5M.slice(-4, -1).map(c => c.low));
-                  if (livePrice < swingLow3) {
+                if (closedCandle && closedCandle.close < ema20 && livePrice < ema20) {
+                  const swingLow6 = Math.min(...candles5M.slice(-7, -1).map(c => c.low));
+                  if (closedCandle.close < swingLow6 && livePrice < swingLow6) {
                     triggerReason = 'STRUCTURAL_INVALIDATION';
                     triggerTitle = '📉 Structural Invalidation Cut';
-                    triggerDetail = `5M Market Structure Shifted Bearish (closed below EMA20 & swing low). Cut at ${currentR.toFixed(2)}R.`;
+                    triggerDetail = `Confirmed 5M breakdown below EMA20 & 6-bar swing low. Cut at ${currentR.toFixed(2)}R.`;
                   }
                 }
               } else {
-                // Short: confirmed candle close above EMA20 AND live price continuing above EMA20
-                if ((closedCandle.close > ema20 || lastCandle.close > ema20) && livePrice > ema20) {
-                  const swingHigh3 = Math.max(...candles5M.slice(-4, -1).map(c => c.high));
-                  if (livePrice > swingHigh3) {
+                if (closedCandle && closedCandle.close > ema20 && livePrice > ema20) {
+                  const swingHigh6 = Math.max(...candles5M.slice(-7, -1).map(c => c.high));
+                  if (closedCandle.close > swingHigh6 && livePrice > swingHigh6) {
                     triggerReason = 'STRUCTURAL_INVALIDATION';
                     triggerTitle = '📈 Structural Invalidation Cut';
-                    triggerDetail = `5M Market Structure Shifted Bullish (closed above EMA20 & swing high). Cut at ${currentR.toFixed(2)}R.`;
+                    triggerDetail = `Confirmed 5M breakout above EMA20 & 6-bar swing high. Cut at ${currentR.toFixed(2)}R.`;
                   }
                 }
               }
@@ -1941,7 +1939,8 @@ class App {
               this._pendingClosedTrades?.set(closed.id, closed);
               this._notifiedClosedTradeIds?.add(closed.id);
             }
-            this.setAssetCooldown(pos.asset, pos.direction, 3 * 60 * 1000);
+            // 20-minute structural pause on LOSS to eliminate churn & fee bleed
+            this.setAssetCooldown(pos.asset, pos.direction, 20 * 60 * 1000);
             this.markSetupExhausted(pos.asset, pos.direction, pos.entry, pos.target, 30 * 60 * 1000);
 
             const savedR = Math.max(0, 1.0 - Math.abs(closed.rMultiple || 0)).toFixed(2);
@@ -1996,6 +1995,12 @@ class App {
 
     try {
       const settings = this.getAutoPilotSettings();
+      const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -3.0, 12);
+      if (dailyGuard.paused && settings.maxTrades < 900) {
+        console.log(`[Auto-Pilot Shield] ${dailyGuard.reason} — pausing new entries until next IST session.`);
+        return;
+      }
+
       const openPositions = this.paperTrader.openPositions;
       if (openPositions.length >= settings.maxTrades) return;
 
@@ -2054,10 +2059,11 @@ class App {
                 return null;
               }
 
-              // Dynamic execution eligibility: Either state is CONFIRMED, or score meets user standards
+              // Require CONFIRMED state (closed 5M displacement candle) + user confluence & R:R thresholds
               const isEligible = (
-                strategyResult.state === 'CONFIRMED' ||
-                (strategyResult.confluenceScore >= settings.minConfluence && strategyResult.levels?.rrRatio >= settings.minRR)
+                strategyResult.state === 'CONFIRMED' &&
+                strategyResult.confluenceScore >= settings.minConfluence &&
+                strategyResult.levels?.rrRatio >= settings.minRR
               ) && strategyResult.levels;
 
               return {
@@ -2263,6 +2269,11 @@ class App {
   async handleAutoPilotSignalFill(signal) {
     if (!signal || !this.autoPilotEnabled) return;
     const settings = this.getAutoPilotSettings();
+    const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -3.0, 12);
+    if (dailyGuard.paused && settings.maxTrades < 900) {
+      console.log(`[Auto-Pilot Fill] Paused: ${dailyGuard.reason}`);
+      return;
+    }
     const sigDir = (signal.direction || 'LONG').toUpperCase();
 
     // 1. Check max concurrent trades limit
@@ -2319,20 +2330,22 @@ class App {
     const remRisk = Math.abs(fillEntry - slNum);
     const remReward = Math.abs(tpNum - fillEntry);
     const remRR = remRisk > 0 ? +(remReward / remRisk).toFixed(2) : 0;
-    if (remRR < 1.5) return;
+    const minReqRR = Number(settings.minRR) || 2.0;
+    if (remRR < minReqRR) return;
 
     const lev = settings.leverage || 20;
-    const marginUSD = settings.marginUSD || 20;
-    const notional = +(marginUSD * lev).toFixed(2);
-    const rawPos = notional / fillEntry;
-    const posSize = fillEntry >= 1000
-      ? +rawPos.toFixed(6)
-      : (fillEntry >= 1 ? +rawPos.toFixed(4) : +rawPos.toFixed(2));
+    const { posSize, notional, marginUsed, actualRiskUSD } = computeRiskSyncedSizing({
+      marginUSD: settings.marginUSD || 20,
+      leverage: lev,
+      entryPrice: fillEntry,
+      stopLossPrice: slNum,
+      accountBalance: this.paperTrader.balance || 2000
+    });
     const rr = remRR;
 
     // Lock before executing to prevent async race duplicates
     if (signal.id && this._filledSignalIds) this._filledSignalIds.add(signal.id);
-    this.setAssetCooldown(signal.asset, sigDir, 5 * 60 * 1000);
+    this.setAssetCooldown(signal.asset, sigDir, 15 * 60 * 1000);
     this.markSetupExhausted(signal.asset, sigDir, signal.entryPrice, signal.takeProfitPrice, 30 * 60 * 1000);
 
     const activeCandle = adapter.getActiveCandle ? adapter.getActiveCandle(signal.asset, '5M') : null;
@@ -2347,12 +2360,12 @@ class App {
       stopLoss: signal.stopLossPrice,
       target: signal.takeProfitPrice,
       leverage: lev,
-      marginUSD: marginUSD,
+      marginUSD: marginUsed,
       notionalUSD: notional,
       positionSize: posSize,
       rrRatio: rr,
-      riskUSD: marginUSD,
-      rewardUSD: +(marginUSD * rr).toFixed(2)
+      riskUSD: actualRiskUSD,
+      rewardUSD: +(actualRiskUSD * rr).toFixed(2)
     });
 
     if (trade) {
@@ -2549,15 +2562,15 @@ class App {
     // Fill at exact live market tick to the penny
     const entry = livePrice;
 
-    // 4. Autonomous Execution (Configured Margin & Leverage)
+    // 4. Risk-Synchronized Autonomous Execution (True SL risk = 1R, capped inside Margin * Leverage)
     const leverage = settings.leverage;
-    const marginUSD = settings.marginUSD;
-    const notionalUSD = +(marginUSD * leverage).toFixed(2);
-    const rawPosSize = notionalUSD / entry;
-    const positionSize = entry >= 1000
-      ? +rawPosSize.toFixed(6)
-      : (entry >= 1 ? +rawPosSize.toFixed(4) : (entry >= 0.01 ? +rawPosSize.toFixed(2) : Math.round(rawPosSize)));
-    const riskUSD = marginUSD;
+    const { posSize: positionSize, notional: notionalUSD, marginUsed: marginUSD, actualRiskUSD: riskUSD } = computeRiskSyncedSizing({
+      marginUSD: settings.marginUSD,
+      leverage,
+      entryPrice: entry,
+      stopLossPrice: stopLoss,
+      accountBalance: this.paperTrader.balance || 2000
+    });
     const rewardUSD = +(riskUSD * rr).toFixed(2);
     const rawLiq = direction === 'LONG'
       ? entry * (1 - (1 / leverage) * 0.95)

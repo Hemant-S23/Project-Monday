@@ -59,7 +59,7 @@ import { StrategyEngine } from './js/engine/strategyEngine.js';
 import { NewsContextEngine } from './js/engine/newsContextEngine.js';
 import { PaperTrader } from './js/paperTrading/paperTrader.js';
 import { DerivativesEngine } from './js/engine/derivativesEngine.js';
-import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution } from './js/engine/marketStateEngine.js';
+import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution, computeRiskSyncedSizing, computeDailyDrawdownStatus } from './js/engine/marketStateEngine.js';
 
 // Supabase Configuration
 const SUPABASE_URL = 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
@@ -535,6 +535,31 @@ class MondayAutoPilotDaemon {
       pos.currentPrice = currentPrice;
       const isLong = (pos.direction || 'LONG').toUpperCase() === 'LONG';
 
+      // Institutional +1.4R Profit-Protect Breakeven Lock (+0.25% covers fees cleanly while letting winners hit TP)
+      const initSl = Number(pos.initialStopLoss || pos.stopLoss || 0);
+      const initRiskDist = initSl > 0 && pos.entry > 0 ? Math.abs(pos.entry - initSl) : 0;
+      if (!pos.breakEvenLocked && initRiskDist > 0 && pos.entry > 0) {
+        const beTriggerDist = initRiskDist * 1.4;
+        const reachedBeTrigger = isLong
+          ? (currentPrice >= pos.entry + beTriggerDist)
+          : (currentPrice <= pos.entry - beTriggerDist);
+        if (reachedBeTrigger) {
+          const beRaw = isLong ? (pos.entry * 1.0025) : (pos.entry * 0.9975);
+          const decimals = pos.entry >= 1000 ? 2 : (pos.entry >= 1 ? 4 : (pos.entry >= 0.01 ? 6 : 8));
+          const beLevel = +beRaw.toFixed(decimals);
+          const tightens = pos.target
+            ? (isLong ? (beLevel > pos.stopLoss && beLevel < pos.target) : (beLevel < pos.stopLoss && beLevel > pos.target))
+            : (isLong ? beLevel > pos.stopLoss : beLevel < pos.stopLoss);
+          if (tightens) {
+            pos.initialStopLoss = initSl;
+            pos.stopLoss = beLevel;
+            pos.breakEvenLocked = true;
+            this.log(`🛡️ [+1.4R BE LOCKED] ${pos.asset} SL moved to $${beLevel}`, 'INFO');
+            this.syncTradeToSupabase(pos).catch(() => {});
+          }
+        }
+      }
+
       let hitLiquidation = false;
       if (!pos.stopLoss && pos.liquidationPrice && pos.liquidationPrice > 0) {
         hitLiquidation = isLong ? (currentPrice <= pos.liquidationPrice) : (currentPrice >= pos.liquidationPrice);
@@ -556,8 +581,8 @@ class MondayAutoPilotDaemon {
           this.log(`🛑 [INSTANT SUB-SECOND SL HIT] ${pos.asset} ${pos.direction} at $${closed.exitPrice} | Net PnL: -$${Math.abs(pnl).toFixed(2)} (${closed.rMultiple || -1.0}R)`, 'SETTLED');
           this.syncTradeToSupabase(closed);
         }
-        // LOSS: Refined 3-minute structural pause (falling knife / revenge trading protection)
-        this.cooldowns.set(pos.asset, Date.now() + 180000);
+        // LOSS: 20-minute structural pause to prevent churn & fee bleed
+        this.cooldowns.set(pos.asset, Date.now() + 1200000);
         const entryStr = this.formatDynamicPrice(pos.entry);
         const targetStr = this.formatDynamicPrice(pos.target);
         const setupKey = `${pos.asset}_${pos.direction}_${entryStr}_${targetStr}`;
@@ -752,7 +777,13 @@ class MondayAutoPilotDaemon {
         }
 
         // Enforce maximum concurrent active basket limit (e.g. 10 trades)
-        if (this.paperTrader.openPositions.length >= settings.maxTrades) {
+        const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -3.0, 12);
+      if (dailyGuard.paused && (settings.maxTrades || 5) < 900) {
+        this.log(`🛡️ [Daily Capital Guard] ${dailyGuard.reason} — skipping new entries for today.`, 'INFO');
+        return;
+      }
+
+      if (this.paperTrader.openPositions.length >= settings.maxTrades) {
           return;
         }
 
@@ -824,14 +855,13 @@ class MondayAutoPilotDaemon {
 
     const lev = settings.leverage || 20;
     const balance = this.paperTrader.balance || 2000;
-    const riskUSD = +(balance * 0.01).toFixed(2); // Strict 1% institutional risk
-    const stopLossDistance = Math.abs(entry - stopLoss);
-    if (stopLossDistance <= 0) return;
-
-    const rawPosSize = +(riskUSD / stopLossDistance).toFixed(4);
-    const posSize = Math.max(0.001, rawPosSize);
-    const notional = +(entry * posSize).toFixed(2);
-    const marginUSD = +(notional / lev).toFixed(2);
+    const { posSize, notional, marginUsed: marginUSD, actualRiskUSD: riskUSD } = computeRiskSyncedSizing({
+      marginUSD: settings.marginUSD || Math.max(20, +(balance * 0.01).toFixed(2)),
+      leverage: lev,
+      entryPrice: entry,
+      stopLossPrice: stopLoss,
+      accountBalance: balance
+    });
     const rewardUSD = +(riskUSD * rr).toFixed(2);
 
     const liqPrice = this.derivativesEngine.calcLiquidationPrice({
@@ -887,16 +917,14 @@ class MondayAutoPilotDaemon {
     const dir = strategyResult.direction || 'LONG';
     const levels = strategyResult.levels;
     const lev = settings.leverage || 20;
-    const balance = this.paperTrader.balance;
-
-    const riskUSD = +(balance * 0.01).toFixed(2);
-    const stopLossDistance = Math.abs(currentPrice - levels.stopLoss);
-    if (stopLossDistance <= 0) return;
-
-    const rawPosSize = +(riskUSD / stopLossDistance).toFixed(4);
-    const posSize = Math.max(0.001, rawPosSize);
-    const notional = +(currentPrice * posSize).toFixed(2);
-    const marginUSD = +(notional / lev).toFixed(2);
+    const balance = this.paperTrader.balance || 2000;
+    const { posSize, notional, marginUsed: marginUSD, actualRiskUSD: riskUSD } = computeRiskSyncedSizing({
+      marginUSD: settings.marginUSD || Math.max(20, +(balance * 0.01).toFixed(2)),
+      leverage: lev,
+      entryPrice: currentPrice,
+      stopLossPrice: levels.stopLoss,
+      accountBalance: balance
+    });
     const rewardUSD = +(riskUSD * (Number(levels.rrRatio) || 2.5)).toFixed(2);
 
     const liqPrice = this.derivativesEngine.calcLiquidationPrice({

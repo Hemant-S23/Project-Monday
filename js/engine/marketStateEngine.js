@@ -235,3 +235,86 @@ export function validateLiveTickForExecution(stateMap, asset, rawPrice, timestam
   else stateMap[key] = updatedState;
   return { accepted: true, price, tsMs: effectiveTsMs };
 }
+
+/**
+ * Computes institutional risk-synchronized position sizing so `riskUSD` matches true Stop-Loss distance,
+ * caps exposure strictly inside configured `marginUSD * leverage`, and minimizes excessive notional fees.
+ */
+export function computeRiskSyncedSizing({ marginUSD = 20, leverage = 20, entryPrice, stopLossPrice, accountBalance = 2000 }) {
+  const entry = Number(entryPrice) || 0;
+  const sl = Number(stopLossPrice) || 0;
+  const lev = Math.max(1, Number(leverage) || 20);
+  const maxMargin = Math.max(5, Number(marginUSD) || 20);
+  const bal = Math.max(50, Number(accountBalance) || 2000);
+  if (entry <= 0) return { posSize: 0, notional: 0, marginUsed: maxMargin, actualRiskUSD: maxMargin };
+
+  const maxNotional = +(maxMargin * lev).toFixed(2);
+  const slDist = sl > 0 ? Math.abs(entry - sl) : 0;
+
+  let desiredNotional = maxNotional;
+  if (slDist > 0) {
+    // True account risk budget: bounded to 1.5% of account equity and never exceeding configured margin cap
+    const riskBudgetUSD = Math.max(5, +(Math.min(maxMargin, bal * 0.015)).toFixed(2));
+    const rawPosByRisk = riskBudgetUSD / slDist;
+    const riskNotional = rawPosByRisk * entry;
+    desiredNotional = Math.min(maxNotional, Math.max(Math.min(maxNotional, bal * 0.1), riskNotional));
+  }
+
+  const rawPos = desiredNotional / entry;
+  const posSize = entry >= 1000
+    ? +rawPos.toFixed(6)
+    : (entry >= 1 ? +rawPos.toFixed(4) : (entry >= 0.01 ? +rawPos.toFixed(2) : Math.max(1, Math.round(rawPos))));
+  const notional = +(posSize * entry).toFixed(2);
+  const marginUsed = +(notional / lev).toFixed(2);
+  const actualRiskUSD = slDist > 0 ? Math.max(1, +(posSize * slDist).toFixed(2)) : marginUsed;
+
+  return { posSize, notional, marginUsed, actualRiskUSD };
+}
+
+/**
+ * Evaluates today's (IST UTC+05:30) closed trades to enforce a daily loss / churn pause
+ * and prevent choppy sessions from bleeding brokerage fees and consecutive losses.
+ */
+export function computeDailyDrawdownStatus(closedTrades = [], nowMs = Date.now(), maxDailyLossR = -3.0, maxDailyTrades = 12) {
+  const IST_OFFSET_MS = 5.5 * 3600 * 1000;
+  const todayIst = new Date(toEpochMs(nowMs) + IST_OFFSET_MS).toISOString().slice(0, 10);
+  let dailyTradesCount = 0;
+  let dailyNetR = 0;
+  let dailyNetUSD = 0;
+
+  if (Array.isArray(closedTrades)) {
+    for (const t of closedTrades) {
+      if (!t || (t.status && t.status !== 'CLOSED')) continue;
+      let meta = {};
+      if (typeof t.strategy === 'string' && t.strategy.startsWith('{')) {
+        try { meta = JSON.parse(t.strategy); } catch (e) {}
+      }
+      const rawTs = t.closedAt ?? meta.closedAt ?? t.closed_at ?? t.created_at;
+      if (!rawTs) continue;
+      const closedMs = toEpochMs(rawTs, 0);
+      if (!closedMs) continue;
+      const tradeIst = new Date(closedMs + IST_OFFSET_MS).toISOString().slice(0, 10);
+      if (tradeIst !== todayIst) continue;
+
+      dailyTradesCount++;
+      const netUsd = Number(t.pnlUSD ?? t.pnl_usd ?? 0);
+      const riskUsd = Number(t.riskUSD ?? t.risk_usd ?? 0);
+      const rVal = t.rMultiple !== undefined && t.rMultiple !== null
+        ? Number(t.rMultiple)
+        : (t.r_multiple !== undefined && t.r_multiple !== null ? Number(t.r_multiple) : (riskUsd > 0 ? netUsd / riskUsd : 0));
+      dailyNetUSD += netUsd;
+      dailyNetR += Number.isFinite(rVal) ? rVal : 0;
+    }
+  }
+
+  dailyNetR = +dailyNetR.toFixed(2);
+  dailyNetUSD = +dailyNetUSD.toFixed(2);
+  const hitLossCap = dailyNetR <= maxDailyLossR;
+  const hitTradeCap = dailyTradesCount >= maxDailyTrades;
+  const paused = hitLossCap || hitTradeCap;
+  const reason = hitLossCap
+    ? `Daily loss guard reached (${dailyNetR}R <= ${maxDailyLossR}R today)`
+    : (hitTradeCap ? `Daily trade quality cap reached (${dailyTradesCount}/${maxDailyTrades} trades today)` : null);
+
+  return { paused, dailyTradesCount, dailyNetR, dailyNetUSD, reason };
+}

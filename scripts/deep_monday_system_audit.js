@@ -28,10 +28,13 @@ import {
   applyLiveTickToCandles,
   resolveFillWithinCandle,
   assertPriceWithinCandle,
-  validateLiveTickForExecution
+  validateLiveTickForExecution,
+  computeRiskSyncedSizing,
+  computeDailyDrawdownStatus
 } from '../js/engine/marketStateEngine.js';
 import { PaperTrader } from '../js/paperTrading/paperTrader.js';
 import { CryptoAdapter } from '../js/adapters/cryptoAdapter.js';
+import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -457,6 +460,82 @@ await check('7.3 CryptoAdapter REST refreshCandles never overwrites live WS Mark
   assert.equal(validateLiveTickForExecution(guardMap, 'SOL', 66.46, clientNow).accepted, true);
   assert.equal(validateLiveTickForExecution(guardMap, 'SOL', 66.44, clientNow - 1200).accepted, true, 'Minor clock skew (<5s) must never drop live WS ticks');
   assert.equal(validateLiveTickForExecution(guardMap, 'SOL', 66.90, clientNow - 10_000).accepted, false, 'Genuinely stale (>5s) replay must still be rejected');
+});
+
+// ---------------------------------------------------------------------------
+// 8. Risk-Synced Sizing, +1.4R Breakeven Breathing Room, Daily Drawdown & News Shield
+// ---------------------------------------------------------------------------
+await check('8.1 computeRiskSyncedSizing keeps SL loss matched to 1R and prevents oversized fee bleed', () => {
+  const res = computeRiskSyncedSizing({
+    marginUSD: 100,
+    leverage: 20,
+    entryPrice: 100,
+    stopLossPrice: 98, // 2.0% SL
+    accountBalance: 2000
+  });
+  assert.ok(res.notional <= 2000, 'Notional must stay inside max Margin * Leverage cap');
+  assert.equal(res.notional, 1500, 'On 2.0% SL and 1.5% ($30) account budget, notional scales down to $1,500 saving 25% fees');
+  assert.equal(res.actualRiskUSD, 30, 'riskUSD must match true SL loss ($30)');
+});
+
+await check('8.2 +1.4R/+0.25% BE Lock gives winners breathing room & computeDailyDrawdownStatus halts red churn', () => {
+  localStorage.clear();
+  const pt = new PaperTrader(2000, 'audit-user');
+  const openTs = Date.parse('2026-12-05T10:00:00.000Z');
+  const btcCandles = [];
+  applyLiveTickToCandles(btcCandles, 50000, openTs, '5M');
+  pt.setCandleProvider(() => btcCandles[btcCandles.length - 1]);
+  pt.setTickProvider(() => btcCandles[btcCandles.length - 1].close);
+
+  const pos = pt.executePaperTrade({
+    asset: 'BTC',
+    market: 'Crypto',
+    direction: 'LONG',
+    entry: 50000,
+    livePrice: 50000,
+    stopLoss: 49500, // 500 risk
+    target: 51500, // 1:3 RR
+    riskAmountUSD: 30,
+    openedAt: openTs,
+    activeCandle: btcCandles[0]
+  });
+  assert.ok(pos);
+
+  // Move +1.1R (50550): must NOT choke to BE prematurely!
+  applyLiveTickToCandles(btcCandles, 50550, openTs + 60_000, '5M');
+  pt.updateLivePositions({ BTC: 50550 }, openTs + 60_000);
+  assert.equal(pt.openPositions[0].breakEvenLocked, false, 'Trade at +1.1R must breathe without premature BE choke');
+  assert.equal(pt.openPositions[0].stopLoss, 49500);
+
+  // Move +1.45R (50725): locks +0.25% profit-protect BE (50125) cleanly covering fees!
+  applyLiveTickToCandles(btcCandles, 50725, openTs + 120_000, '5M');
+  pt.updateLivePositions({ BTC: 50725 }, openTs + 120_000);
+  assert.equal(pt.openPositions[0].breakEvenLocked, true, 'Trade at +1.45R should lock profit-protect BE');
+  assert.equal(pt.openPositions[0].stopLoss, 50125);
+
+  // Daily Drawdown Pause test
+  const nowMs = Date.parse('2026-12-05T12:00:00.000Z');
+  const redTrades = [
+    { status: 'CLOSED', rMultiple: -1.1, pnlUSD: -33, closedAt: nowMs - 3600_000 },
+    { status: 'CLOSED', rMultiple: -1.0, pnlUSD: -30, closedAt: nowMs - 1800_000 },
+    { status: 'CLOSED', rMultiple: -1.0, pnlUSD: -30, closedAt: nowMs - 600_000 }
+  ];
+  const ddRed = computeDailyDrawdownStatus(redTrades, nowMs, -3.0, 12);
+  assert.equal(ddRed.paused, true, 'Must pause new auto-entries once daily loss hits -3.1R');
+
+  const greenTrades = [
+    { status: 'CLOSED', rMultiple: 2.4, pnlUSD: 72, closedAt: nowMs - 3600_000 },
+    { status: 'CLOSED', rMultiple: -1.0, pnlUSD: -30, closedAt: nowMs - 600_000 }
+  ];
+  const ddGreen = computeDailyDrawdownStatus(greenTrades, nowMs, -3.0, 12);
+  assert.equal(ddGreen.paused, false, 'Healthy positive session must stay active');
+});
+
+await check('8.3 NewsContextEngine never sets isSevereMarketCrash on routine scheduled/non-crash events', () => {
+  const ne = new NewsContextEngine();
+  ne.activeShockEvents = [];
+  const risk = ne.getOverallEventRisk('XRP', 'Crypto');
+  assert.equal(!!risk.isSevereMarketCrash, false, 'Routine baseline/scheduled news must NEVER fire emergency position kills');
 });
 
 console.log(`\n=== AUDIT SUMMARY: ${passed} checks passed ===`);

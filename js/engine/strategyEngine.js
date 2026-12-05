@@ -299,7 +299,7 @@ export class StrategyEngine {
     // --- Institutional Chop & Trend Strength Gate (1H ADX + EMA Spread) ---
     const adx = this.calculateADX(candles, 14);
     const emaSpreadPct = lastClose > 0 ? +((Math.abs(emaFast - emaSlow) / lastClose) * 100).toFixed(2) : 0;
-    const isChop = (adx !== null && adx < 18) || (emaSpreadPct < 0.25 && (adx === null || adx < 22));
+    const isChop = (adx !== null && adx < 21) || (emaSpreadPct < 0.30 && (adx === null || adx < 24));
 
     // 🔒 INSTITUTIONAL MACRO REGIME SHIELD + CHOP BLOCK:
     if (isChop) {
@@ -393,8 +393,8 @@ export class StrategyEngine {
     const highest = Math.max(...highs);
     const range = highest - lowest;
 
-    // Reject ultra-flat 5M dead zones (need genuine swing structure)
-    const minStructRange = Math.max(atr5m * 1.6, currentPrice * 0.004);
+    // Reject ultra-flat 5M dead zones / weekend chop (require meaningful swing range to beat fees)
+    const minStructRange = Math.max(atr5m * 1.8, currentPrice * 0.0055);
     const hasRange = range >= minStructRange && lowest > 0;
 
     // Closed candle confirmation strictly uses last COMPLETED 5M candle (slice.length - 2), NEVER forming candle

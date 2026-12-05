@@ -318,3 +318,28 @@ export function computeDailyDrawdownStatus(closedTrades = [], nowMs = Date.now()
 
   return { paused, dailyTradesCount, dailyNetR, dailyNetUSD, reason };
 }
+
+/**
+ * Evaluates 5M BTC benchmark candles to detect severe cascades cleanly:
+ * - Blocks new counter-cascade entries when 5M move >= 1.8%
+ * - Triggers Smart Shield early exit on mature (>= 3m), losing (<= -0.35R) positions ONLY on severe >= 2.6% surges/dumps
+ */
+export function evaluateBtcCascadeShock(btcCandles5M) {
+  if (!Array.isArray(btcCandles5M) || btcCandles5M.length < 3) {
+    return { dropPct: 0, pumpPct: 0, blockDirection: null, cutDirection: null };
+  }
+  const lastCandle = btcCandles5M[btcCandles5M.length - 1];
+  const prevCandle = btcCandles5M[btcCandles5M.length - 2];
+  const prev2Candle = btcCandles5M[btcCandles5M.length - 3];
+  const openRef = Number(prevCandle?.open || prev2Candle?.open || 0);
+  const currentRef = Number(lastCandle?.close || 0);
+  if (!(openRef > 0) || !(currentRef > 0)) {
+    return { dropPct: 0, pumpPct: 0, blockDirection: null, cutDirection: null };
+  }
+  const pctMove = ((currentRef - openRef) / openRef) * 100;
+  const dropPct = pctMove < 0 ? +Math.abs(pctMove).toFixed(2) : 0;
+  const pumpPct = pctMove > 0 ? +pctMove.toFixed(2) : 0;
+  const blockDirection = dropPct >= 1.8 ? 'LONG' : (pumpPct >= 1.8 ? 'SHORT' : null);
+  const cutDirection = dropPct >= 2.6 ? 'LONG' : (pumpPct >= 2.6 ? 'SHORT' : null);
+  return { dropPct, pumpPct, blockDirection, cutDirection };
+}

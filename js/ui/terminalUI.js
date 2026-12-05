@@ -5425,43 +5425,37 @@ export class TerminalUI {
       
       const exitCode = String(trade.exitReason || trade.closeReason || '').toUpperCase();
       const isManual = exitCode === 'MANUAL';
-      const isLiquidated = trade.result === 'LIQUIDATED' || exitCode === 'LIQUIDATION' || exitCode === 'LIQUIDATED';
       const isBreakevenLock = exitCode === 'BREAKEVEN_LOCK' || trade.result === 'BREAKEVEN';
       const isShieldExit = exitCode === 'SHIELD_EMERGENCY';
       const isBtcCascade = exitCode === 'BENCHMARK_COLLAPSE';
       const isStructuralCut = exitCode === 'STRUCTURAL_INVALIDATION';
       const isGenericCircuit = exitCode === 'CIRCUIT_BREAKER';
-      const isCircuitBreaker = isShieldExit || isBtcCascade || isStructuralCut || isGenericCircuit;
-      const isSL = !isCircuitBreaker && !isBreakevenLock && !isManual && (exitCode === 'STOP_LOSS' || exitCode === 'LOSS' || trade.result === 'LOSS');
-      const isTP = !isCircuitBreaker && !isBreakevenLock && !isManual && (exitCode === 'TAKE_PROFIT' || exitCode === 'WIN' || trade.result === 'WIN');
+      const isSmartShield = isShieldExit || isBtcCascade || isStructuralCut || isGenericCircuit;
+      const isSL = !isSmartShield && !isBreakevenLock && !isManual && (
+        exitCode === 'STOP_LOSS' || exitCode === 'LOSS' || trade.result === 'LOSS' ||
+        trade.result === 'LIQUIDATED' || exitCode === 'LIQUIDATION' || exitCode === 'LIQUIDATED'
+      );
+      const isTP = !isSmartShield && !isBreakevenLock && !isManual && (exitCode === 'TAKE_PROFIT' || exitCode === 'WIN' || trade.result === 'WIN');
 
       let reasonLabel;
+      let reasonSubDetail = '';
       let reasonTagClass = isNetProfit ? 'tp' : isLoss ? 'sl' : 'manual';
-      if (isShieldExit) {
-        reasonLabel = '🛡️ Shield Cut (Saved Risk)';
+      if (isSmartShield) {
+        reasonLabel = '🛡️ Smart Shield';
         reasonTagClass = 'shield';
-      } else if (isBtcCascade) {
-        reasonLabel = '⚡ BTC Cascade Circuit Breaker';
-        reasonTagClass = 'shield';
-      } else if (isStructuralCut) {
-        reasonLabel = '📉 Structural Invalidation Cut';
-        reasonTagClass = 'shield';
-      } else if (isGenericCircuit) {
-        reasonLabel = '🛡️ Circuit Breaker Exit';
-        reasonTagClass = 'shield';
+        reasonSubDetail = isBtcCascade ? 'BTC Cascade Protection' : (isStructuralCut ? 'Structural Shift Protection' : (isShieldExit ? 'Market Shock Protection' : 'Capital Protection'));
       } else if (isBreakevenLock) {
-        reasonLabel = '🛡️ Breakeven Stop Lock';
+        reasonLabel = '🛡️ Breakeven Lock';
         reasonTagClass = 'shield';
+        reasonSubDetail = '+0.25% Protected';
       } else if (isManual) {
         reasonLabel = isNetProfit ? '✋ Manual Close (Profit)' : isLoss ? '✋ Manual Close (Loss)' : '✋ Manual Close';
-      } else if (isLiquidated) {
-        reasonLabel = '⚠️ Liquidation Exit';
       } else if (isTP) {
-        reasonLabel = '🎯 Take Profit Hit';
+        reasonLabel = '🎯 Take Profit';
       } else if (isSL) {
-        reasonLabel = '🛑 Stop Loss Hit';
+        reasonLabel = '🛑 Stop Loss';
       } else {
-        reasonLabel = isNetProfit ? '✅ Profit Secured' : isLoss ? '🛑 Stop Loss Hit' : '✋ Closed';
+        reasonLabel = isNetProfit ? '🎯 Take Profit' : isLoss ? '🛑 Stop Loss' : '✋ Manual Close';
       }
 
       const formattedAmount = this.formatMoney(netPnl, { signed: true });
@@ -5492,7 +5486,7 @@ export class TerminalUI {
                     <span class="time-lbl">Out:</span> ${exitDateFormatted} • ${exitTimeFormatted}
                   </span>
                   ${durationFormatted ? `<span class="txn-duration-pill" title="Holding Period"><i class="ph-bold ph-timer"></i> ${durationFormatted}</span>` : ''}
-                  <span class="txn-reason-tag ${reasonTagClass}">${reasonLabel}</span>
+                  <span class="txn-reason-tag ${reasonTagClass}"${reasonSubDetail ? ` title="${reasonSubDetail}"` : ''}>${reasonLabel}</span>
                 </span>
               </div>
             </div>

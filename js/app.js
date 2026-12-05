@@ -11,7 +11,7 @@ import { ChartManager } from './ui/chartManager.js';
 import { TerminalUI } from './ui/terminalUI.js';
 import { AuthManager } from './auth/authManager.js';
 import { SignalEngine, classifyClosedSignalOutcome, isStablecoinAsset } from './engine/signalEngine.js';
-import { toEpochMs, computeRiskSyncedSizing, computeDailyDrawdownStatus } from './engine/marketStateEngine.js';
+import { toEpochMs, computeRiskSyncedSizing, computeDailyDrawdownStatus, evaluateBtcCascadeShock } from './engine/marketStateEngine.js';
 
 /**
  * Main Application Orchestrator
@@ -1800,25 +1800,12 @@ class App {
       const adapter = this.getActiveAdapter();
       const openPositionsCopy = [...this.paperTrader.openPositions];
 
-      // 1. Pre-fetch BTC 5M candles for benchmark dump/pump detection
-      let btcCandles5M = null;
-      let btc5mDropPercent = 0;
-      let btc5mPumpPercent = 0;
+      // 1. Pre-fetch BTC 5M candles for canonical cascade shock detection
+      let btcCascade = { dropPct: 0, pumpPct: 0, blockDirection: null, cutDirection: null };
       try {
-        btcCandles5M = await adapter.getHistoricalCandles('BTC', '5M');
-        if (btcCandles5M && btcCandles5M.length >= 3) {
-          const lastCandle = btcCandles5M[btcCandles5M.length - 1];
-          const prevCandle = btcCandles5M[btcCandles5M.length - 2];
-          const prev2Candle = btcCandles5M[btcCandles5M.length - 3];
-          const openRef = prevCandle.open || prev2Candle.open;
-          const currentRef = lastCandle.close;
-          const pctMove = ((currentRef - openRef) / openRef) * 100;
-          if (pctMove <= -1.8) {
-            btc5mDropPercent = Math.abs(pctMove);
-          } else if (pctMove >= 2.0) {
-            btc5mPumpPercent = pctMove;
-          }
-        }
+        const btcCandles5M = await adapter.getHistoricalCandles('BTC', '5M');
+        btcCascade = evaluateBtcCascadeShock(btcCandles5M);
+        this._cachedBtcCascade = { ...btcCascade, fetchedAt: Date.now() };
       } catch (e) {
         // Non-blocking BTC check
       }
@@ -1871,22 +1858,18 @@ class App {
         }
 
         // -------------------------------------------------------------
-        // TRIGGER 2: Benchmark BTC Cascade (Systemic Flash Shock)
+        // TRIGGER 2: Severe BTC Cascade Shock (requires >=3m trade maturity & <= -0.35R drawdown)
+        // Eliminates <1m instant open-and-cut loops & normal 2% BTC wiggles
         // -------------------------------------------------------------
-        if (!triggerReason) {
-          if (isLong && btc5mDropPercent >= 1.8 && currentR < 0) {
-            // For Altcoins, trigger at >= 1.8%. For BTC itself, trigger on acute collapse >= 2.2%
-            if (pos.asset !== 'BTC' || btc5mDropPercent >= 2.2) {
-              triggerReason = 'BENCHMARK_COLLAPSE';
-              triggerTitle = '⚡ BTC Cascade Circuit Breaker';
-              triggerDetail = `BTC sudden flash dump (-${btc5mDropPercent.toFixed(1)}% in 5m). ${pos.asset} Long cut early at ${currentR.toFixed(2)}R.`;
-            }
-          } else if (!isLong && btc5mPumpPercent >= 2.0 && currentR < 0) {
-            if (pos.asset !== 'BTC' || btc5mPumpPercent >= 2.4) {
-              triggerReason = 'BENCHMARK_COLLAPSE';
-              triggerTitle = '⚡ BTC Short-Squeeze Surge';
-              triggerDetail = `BTC vertical short squeeze (+${btc5mPumpPercent.toFixed(1)}% in 5m). ${pos.asset} Short cut early at ${currentR.toFixed(2)}R.`;
-            }
+        if (!triggerReason && tradeAgeMs >= 180000 && currentR <= -0.35) {
+          if (btcCascade.cutDirection === 'LONG' && isLong && (pos.asset !== 'BTC' || btcCascade.dropPct >= 2.8)) {
+            triggerReason = 'BENCHMARK_COLLAPSE';
+            triggerTitle = '🛡️ Smart Shield (BTC Cascade Protection)';
+            triggerDetail = `BTC flash dump (-${btcCascade.dropPct.toFixed(1)}% in 5m). ${pos.asset} Long protected early at ${currentR.toFixed(2)}R.`;
+          } else if (btcCascade.cutDirection === 'SHORT' && !isLong && (pos.asset !== 'BTC' || btcCascade.pumpPct >= 2.8)) {
+            triggerReason = 'BENCHMARK_COLLAPSE';
+            triggerTitle = '🛡️ Smart Shield (BTC Cascade Protection)';
+            triggerDetail = `BTC vertical short squeeze (+${btcCascade.pumpPct.toFixed(1)}% in 5m). ${pos.asset} Short protected early at ${currentR.toFixed(2)}R.`;
           }
         }
 
@@ -1933,7 +1916,11 @@ class App {
         // If any trigger fired, execute early exit
         if (triggerReason) {
           const exitTime = Date.now();
-          const closed = this.paperTrader.closePosition(pos.id, triggerReason, livePrice, exitTime);
+          const activeCandle = adapter.getActiveCandle ? adapter.getActiveCandle(pos.asset, '5M') : null;
+          const closed = this.paperTrader.closePosition(pos.id, triggerReason, livePrice, exitTime, {
+            liveTick: livePrice,
+            activeCandle
+          });
           if (closed) {
             if (closed.id) {
               this._pendingClosedTrades?.set(closed.id, closed);
@@ -2004,6 +1991,18 @@ class App {
       const openPositions = this.paperTrader.openPositions;
       if (openPositions.length >= settings.maxTrades) return;
 
+      // Refresh BTC 5M cascade state BEFORE opening new trades (never enter counter-cascade into an instant cut!)
+      const adapter = this.getActiveAdapter();
+      let btcCascadeBlockDir = null;
+      if (adapter && typeof adapter.getHistoricalCandles === 'function') {
+        try {
+          const btc5M = await adapter.getHistoricalCandles('BTC', '5M');
+          const cState = evaluateBtcCascadeShock(btc5M);
+          btcCascadeBlockDir = cState.blockDirection;
+          this._cachedBtcCascade = { ...cState, fetchedAt: Date.now() };
+        } catch (e) {}
+      }
+
       // Prioritize current asset, starred watchlist, and top 30 liquid markets (never blast 300+ REST requests at once)
       const baseCandidates = this.cryptoAdapter?.allMarkets
         ? this.cryptoAdapter.allMarkets.slice(0, 30).map(m => m.baseAsset)
@@ -2051,6 +2050,11 @@ class App {
 
               // 1. Mandatory Cooldown Guard
               if (this.isAssetOnCooldown(asset, proposedDir)) {
+                return null;
+              }
+
+              // 1.5. Never open counter-trend trade directly into an active BTC 5M cascade
+              if (btcCascadeBlockDir && proposedDir === btcCascadeBlockDir) {
                 return null;
               }
 
@@ -2320,6 +2324,17 @@ class App {
     if (!adapter || adapter.isAssetSynthetic?.(signal.asset) || (adapter.hasLivePrice && !adapter.hasLivePrice(signal.asset))) {
       return;
     }
+    if (typeof adapter.getHistoricalCandles === 'function') {
+      try {
+        const btc5M = await adapter.getHistoricalCandles('BTC', '5M');
+        const cState = evaluateBtcCascadeShock(btc5M);
+        this._cachedBtcCascade = { ...cState, fetchedAt: Date.now() };
+        if (cState.blockDirection === sigDir) {
+          console.log(`[Auto-Pilot Fill] Blocked ${signal.asset} ${sigDir}: Active BTC 5M cascade (${cState.pumpPct || cState.dropPct}%).`);
+          return;
+        }
+      } catch (e) {}
+    }
     const liveP = Number(adapter.getCurrentPrice(signal.asset) || 0);
     if (!liveP || liveP <= 0) return;
 
@@ -2502,6 +2517,17 @@ class App {
     const target = Number(strategyResult.levels.target);
 
     const adapter = this.getActiveAdapter();
+    if (adapter && typeof adapter.getHistoricalCandles === 'function') {
+      try {
+        const btc5M = await adapter.getHistoricalCandles('BTC', '5M');
+        const cState = evaluateBtcCascadeShock(btc5M);
+        this._cachedBtcCascade = { ...cState, fetchedAt: Date.now() };
+        if (cState.blockDirection === direction) {
+          console.warn(`[Auto-Pilot Cascade Gate] Blocked ${asset} ${direction}: Active BTC 5M move (${cState.pumpPct || cState.dropPct}%).`);
+          return;
+        }
+      } catch (e) {}
+    }
     const livePrice = adapter.getCurrentPrice(asset) || rawEntry;
 
     // Zero-Tolerance Price Sanity Check: If market has reached or crossed SL or TP, block order

@@ -30,7 +30,8 @@ import {
   assertPriceWithinCandle,
   validateLiveTickForExecution,
   computeRiskSyncedSizing,
-  computeDailyDrawdownStatus
+  computeDailyDrawdownStatus,
+  evaluateBtcCascadeShock
 } from '../js/engine/marketStateEngine.js';
 import { PaperTrader } from '../js/paperTrading/paperTrader.js';
 import { CryptoAdapter } from '../js/adapters/cryptoAdapter.js';
@@ -536,6 +537,30 @@ await check('8.3 NewsContextEngine never sets isSevereMarketCrash on routine sch
   ne.activeShockEvents = [];
   const risk = ne.getOverallEventRisk('XRP', 'Crypto');
   assert.equal(!!risk.isSevereMarketCrash, false, 'Routine baseline/scheduled news must NEVER fire emergency position kills');
+});
+
+await check('8.4 BTC Cascade Shock gates entries cleanly without cutting normal 2% bounces & UI unifies Smart Shield', () => {
+  const mildPump = [
+    { open: 60000, close: 60200 },
+    { open: 60200, close: 60800 },
+    { open: 60800, close: 61408 } // +2.0% from prev.open 60200
+  ];
+  const s1 = evaluateBtcCascadeShock(mildPump);
+  assert.equal(s1.blockDirection, 'SHORT', 'Active +2.0% BTC move must block opening new counter-trend SHORTs');
+  assert.equal(s1.cutDirection, null, 'Moderate +2.0% bounce must NOT trigger emergency cut on existing positions');
+
+  const severePump = [
+    { open: 60000, close: 60000 },
+    { open: 60000, close: 61000 },
+    { open: 61000, close: 61700 } // +2.83% surge from prev.open 60000
+  ];
+  const s2 = evaluateBtcCascadeShock(severePump);
+  assert.equal(s2.blockDirection, 'SHORT');
+  assert.equal(s2.cutDirection, 'SHORT', 'Severe >=2.6% BTC surge permits Smart Shield cut on mature losing SHORTs');
+
+  const uiSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/ui/terminalUI.js'), 'utf8');
+  assert.ok(uiSrc.includes("reasonLabel = '🛡️ Smart Shield';"), 'Passbook must unify all early cuts under Smart Shield');
+  assert.equal(uiSrc.includes('Liquidation Exit'), false, 'Legacy Liquidation Exit label removed from Passbook');
 });
 
 console.log(`\n=== AUDIT SUMMARY: ${passed} checks passed ===`);

@@ -47,7 +47,8 @@
   --violet-border:   rgba(139, 92, 246, 0.35);
   
   --font-display:    'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-body:       'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-body:       'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans:       var(--font-body);
   --font-mono:       'JetBrains Mono', monospace;
   
   --text-hi:         #f8fafc;
@@ -4813,7 +4814,7 @@ html, body {
 
 .bubble-body,
 .chat-msg-body {
-  font-family: 'Inter', system-ui, -apple-system, sans-serif !important;
+  font-family: var(--font-body) !important;
   font-size: 0.86rem !important;
   line-height: 1.65 !important;
   color: #f1f5f9 !important;
@@ -5182,7 +5183,7 @@ html, body {
   border: 1px solid rgba(255, 255, 255, 0.09) !important;
   border-radius: 999px !important;
   color: #94a3b8 !important;
-  font-family: 'Inter', system-ui, sans-serif !important;
+  font-family: var(--font-body) !important;
   font-size: 0.73rem !important;
   font-weight: 500 !important;
   white-space: nowrap !important;
@@ -5220,7 +5221,7 @@ html, body {
   border-radius: 999px !important;
   padding: 9px 16px !important;
   color: #f8fafc !important;
-  font-family: 'Inter', system-ui, sans-serif !important;
+  font-family: var(--font-body) !important;
   font-size: 0.82rem !important;
   outline: none !important;
   transition: all 0.25s ease !important;
@@ -5374,7 +5375,7 @@ html, body {
 }
 
 .positions-banner-sub {
-  font-family: 'Inter', system-ui, sans-serif !important;
+  font-family: var(--font-body) !important;
   font-size: 0.84rem !important;
   color: #cbd5e1 !important;
   margin-top: 4px !important;
@@ -5628,7 +5629,7 @@ html, body {
   padding: 18px 18px !important;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
   vertical-align: middle !important;
-  font-family: 'Inter', system-ui, sans-serif !important;
+  font-family: var(--font-body) !important;
   font-size: 0.86rem !important;
   color: #f1f5f9 !important;
 }
@@ -7787,7 +7788,7 @@ html, body {
 }
 
 .settings-field-desc {
-  font-family: 'Inter', system-ui, sans-serif !important;
+  font-family: var(--font-body) !important;
   font-size: 0.78rem !important;
   color: #94a3b8 !important;
   line-height: 1.5 !important;
@@ -10588,7 +10589,7 @@ html, body {
   margin-top: 4px;
 }
 .signal-action-btn {
-  font-family: var(--font-sans, 'Inter', sans-serif);
+  font-family: var(--font-body) !important;
   font-size: 0.75rem;
   font-weight: 700;
   padding: 8px 10px;
@@ -11147,4 +11148,128 @@ html, body {
     backdrop-filter: blur(8px) !important;
     -webkit-backdrop-filter: blur(8px) !important;
   }
+}
+
+/* ==========================================================================
+   PHASE 1: MINIMALIST $1B SAAS TYPOGRAPHY & QUIET OBSIDIAN SURFACES
+   Headings (--font-display / Space Grotesk), Live Numbers (--font-mono),
+   and TradingView Chart remain preserved; UI prose & chrome unified to
+   Plus Jakarta Sans with crisp 1px hairlines and restrained elevation.
+   ========================================================================== */
+body,
+button,
+input,
+select,
+textarea {
+  font-family: var(--font-body);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Shift non-numeric UI labels, filter chips & headers away from heavy mono */
+.asset-pill-filter,
+.passbook-filter-chip,
+.positions-detailed-table thead th,
+.signal-status-badge,
+.signal-direction-pill,
+.signal-level-label,
+.signal-rationale-item,
+.pos-direction-pill,
+.day-divider-badge,
+.saas-nav-label,
+.saas-nav-section-title {
+  font-family: var(--font-body) !important;
+  letter-spacing: 0.02em !important;
+}
+
+.signal-asset-title {
+  font-family: var(--font-display) !important;
+  letter-spacing: -0.01em !important;
+}
+
+/* Quiet matte obsidian surfaces + clean 1px hairlines */
+.terminal-panel,
+.positions-header-banner,
+.signals-header-banner,
+.yearbook-heatmap-card,
+.passbook-monthly-card,
+.passbook-txn-card,
+.signal-card,
+.settings-card {
+  background: rgba(11, 15, 24, 0.92) !important;
+  border: 1px solid rgba(255, 255, 255, 0.07) !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28) !important;
+}
+
+.terminal-header,
+.saas-sidebar {
+  background: rgba(8, 11, 18, 0.96) !important;
+  border-color: rgba(255, 255, 255, 0.06) !important;
+  box-shadow: none !important;
+}
+
+/* Whisper-thin ambient edge highlight instead of harsh white/neon lines */
+.yearbook-heatmap-card::before,
+.passbook-monthly-card::before {
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.14) 50%, transparent 100%) !important;
+}
+
+/* Subtle hairline hover states without bouncy vertical motion */
+.signal-card:hover,
+.passbook-txn-card:hover {
+  background: rgba(16, 22, 34, 0.96) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36) !important;
+  transform: none !important;
+}
+
+.signal-card.status-active {
+  border-color: rgba(16, 185, 129, 0.28) !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3) !important;
+}
+
+.passbook-txn-card.expanded {
+  border-color: rgba(56, 189, 248, 0.32) !important;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42) !important;
+}
+
+.signal-level-box {
+  background: rgba(7, 10, 17, 0.72) !important;
+  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+}
+
+.signal-timing-bar {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+}
+
+.signal-rationale-list {
+  background: rgba(255, 255, 255, 0.02) !important;
+  border-left: 2px solid rgba(56, 189, 248, 0.35) !important;
+}
+
+.asset-pill-filter.active,
+.passbook-filter-chip.active {
+  background: rgba(56, 189, 248, 0.12) !important;
+  border-color: rgba(56, 189, 248, 0.38) !important;
+  box-shadow: none !important;
+}
+
+.positions-detailed-table thead th {
+  background: #0b101b !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: none !important;
+  color: #94a3b8 !important;
+  font-weight: 600 !important;
+}
+
+.positions-detailed-table tbody tr:hover td {
+  background: rgba(255, 255, 255, 0.025) !important;
+}
+
+.quick-chip:hover {
+  box-shadow: none !important;
+  transform: none !important;
+}
+
+.saas-nav-item.active {
+  box-shadow: inset 2px 0 0 var(--cyan) !important;
 }

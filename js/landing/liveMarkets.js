@@ -10,23 +10,31 @@ export class LiveMarketsFeed {
     this.sandboxController = options.sandboxController || null;
     this.copilotController = options.copilotController || null;
 
-    this.symbols = ['BTC', 'ETH', 'SOL'];
+    this.symbols = ['BTC', 'ETH', 'SOL', 'AVAX', 'SUI', 'LINK', 'NEAR', 'DOGE'];
     this.productMap = {
-      'BTC': 'BTC-USD',
-      'ETH': 'ETH-USD',
-      'SOL': 'SOL-USD'
+      BTC: 'BTC-USD',
+      ETH: 'ETH-USD',
+      SOL: 'SOL-USD',
+      AVAX: 'AVAX-USD',
+      SUI: 'SUI-USD',
+      LINK: 'LINK-USD',
+      NEAR: 'NEAR-USD',
+      DOGE: 'DOGE-USD'
     };
+    this.productToSymbol = Object.fromEntries(
+      Object.entries(this.productMap).map(([sym, prod]) => [prod, sym])
+    );
 
-    // Live market cache with reliable anchor defaults
+    // Initial cache values immediately replaced on mount by Coinbase REST + WSS
     this.prices = {
-      BTC: { price: 77140.0, changePct: 0.85, high: 77950, low: 76100 },
-      ETH: { price: 2240.0, changePct: 1.20, high: 2310, low: 2200 },
-      SOL: { price: 95.5, changePct: 3.40, high: 98.0, low: 92.5 },
-      AVAX: { price: 25120.4, changePct: 0.72 },
-      NEAR: { price: 1865.4, changePct: 2.45 },
-      SUI: { price: 422.8, changePct: 4.60 },
-      LINK: { price: 2840.0, changePct: 5.80 },
-      DOGE: { price: 4480.0, changePct: 3.10 }
+      BTC: { price: 47000.0, changePct: 0.0, high: 48000, low: 46000 },
+      ETH: { price: 1465.0, changePct: 0.0, high: 1500, low: 1430 },
+      SOL: { price: 61.8, changePct: 0.0, high: 64.0, low: 60.0 },
+      AVAX: { price: 5.68, changePct: 0.0 },
+      SUI: { price: 0.587, changePct: 0.0 },
+      LINK: { price: 7.53, changePct: 0.0 },
+      NEAR: { price: 2.80, changePct: 0.0 },
+      DOGE: { price: 0.0496, changePct: 0.0 }
     };
 
     this.ws = null;
@@ -40,7 +48,6 @@ export class LiveMarketsFeed {
     this.bindVisibility();
     this.fetchRestPrices();
     this.connectWebSocket();
-    this.startMicroTickSimulation();
   }
 
   bindVisibility() {
@@ -101,7 +108,7 @@ export class LiveMarketsFeed {
       this.ws.onopen = () => {
         const subscribeMsg = {
           type: 'subscribe',
-          product_ids: ['BTC-USD', 'ETH-USD', 'SOL-USD'],
+          product_ids: Object.values(this.productMap),
           channels: ['ticker']
         };
         this.ws.send(JSON.stringify(subscribeMsg));
@@ -113,10 +120,7 @@ export class LiveMarketsFeed {
           const data = JSON.parse(event.data);
           if (data && data.type === 'ticker' && data.price) {
             const price = parseFloat(data.price);
-            let sym = null;
-            if (data.product_id === 'BTC-USD') sym = 'BTC';
-            else if (data.product_id === 'ETH-USD') sym = 'ETH';
-            else if (data.product_id === 'SOL-USD') sym = 'SOL';
+            const sym = this.productToSymbol[data.product_id] || null;
 
             if (sym && !isNaN(price)) {
               let changePct = this.prices[sym].changePct;
@@ -183,20 +187,28 @@ export class LiveMarketsFeed {
     }
   }
 
+  formatPrice(price) {
+    if (price >= 100) {
+      return `$${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+    if (price >= 1) {
+      return `$${price.toFixed(2)}`;
+    }
+    return `$${price.toFixed(4)}`;
+  }
+
   updateMarqueeDOM(sym) {
     if (this.isTabHidden) return;
     const data = this.prices[sym];
     if (!data) return;
 
-    const formattedPrice = sym === 'SOL' 
-      ? `$${data.price.toFixed(2)}` 
-      : `$${data.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const formattedPrice = this.formatPrice(data.price);
 
     const isPositive = data.changePct >= 0;
     const sign = isPositive ? '+' : '';
     const formattedChange = `(${sign}${data.changePct.toFixed(2)}%)`;
-    const trendClass = isPositive ? 'text-profit' : 'text-loss';
-    const iconClass = isPositive ? 'ph-bold ph-trend-up text-profit' : 'ph-bold ph-trend-down text-loss';
+    const trendClass = isPositive ? 'text-profit' : 'text-risk';
+    const iconClass = isPositive ? 'ph-bold ph-trend-up text-profit' : 'ph-bold ph-trend-down text-risk';
 
     const nextHtml = `<i class="${iconClass}"></i> ${sym} ${formattedPrice} <span class="${trendClass}">${formattedChange}</span>`;
     const items = document.querySelectorAll(`[data-ticker-asset="${sym}"]`);
@@ -220,31 +232,6 @@ export class LiveMarketsFeed {
     if (targetEl.textContent !== nextText) {
       targetEl.textContent = nextText;
     }
-  }
-
-  startMicroTickSimulation() {
-    // Subtle ticker cadence for secondary marquee badges without breaking currency/trend colors
-    if (this._microTickTimer) clearInterval(this._microTickTimer);
-    this._microTickTimer = setInterval(() => {
-      if (this.isTabHidden) return;
-      const marqueeAssets = ['AVAX', 'NEAR', 'SUI', 'LINK', 'DOGE'];
-      const chosen = marqueeAssets[Math.floor(Math.random() * marqueeAssets.length)];
-      const item = this.prices[chosen];
-      if (!item || !item.price) return;
-
-      const delta = (Math.random() - 0.49) * (item.price * 0.0003);
-      item.price = Number((item.price + delta).toFixed(item.price >= 1 ? 2 : 4));
-
-      const isPos = item.changePct >= 0;
-      const sign = isPos ? '+' : '';
-      const trendClass = isPos ? 'text-profit' : 'text-loss';
-      const iconClass = isPos ? 'ph-bold ph-trend-up text-profit' : 'ph-bold ph-trend-down text-loss';
-      const nextHtml = `<i class="${iconClass}"></i> ${chosen} $${item.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} <span class="${trendClass}">(${sign}${item.changePct.toFixed(2)}%)</span>`;
-      const items = document.querySelectorAll(`[data-ticker-asset="${chosen}"]`);
-      items.forEach(el => {
-        el.innerHTML = nextHtml;
-      });
-    }, 4500);
   }
 }
 

@@ -31,11 +31,14 @@ import {
   validateLiveTickForExecution,
   computeRiskSyncedSizing,
   computeDailyDrawdownStatus,
-  evaluateBtcCascadeShock
+  evaluateBtcCascadeShock,
+  computeBtcImpulseDirection,
+  getEffectiveMaxTrades
 } from '../js/engine/marketStateEngine.js';
 import { PaperTrader } from '../js/paperTrading/paperTrader.js';
 import { CryptoAdapter } from '../js/adapters/cryptoAdapter.js';
 import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
+import { StrategyEngine } from '../js/engine/strategyEngine.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -561,6 +564,76 @@ await check('8.4 BTC Cascade Shock gates entries cleanly without cutting normal 
   const uiSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/ui/terminalUI.js'), 'utf8');
   assert.ok(uiSrc.includes("reasonLabel = '🛡️ Smart Shield';"), 'Passbook must unify all early cuts under Smart Shield');
   assert.equal(uiSrc.includes('Liquidation Exit'), false, 'Legacy Liquidation Exit label removed from Passbook');
+});
+
+// ---------------------------------------------------------------------------
+// 9. Strategy Edge Discipline: >=1.15% SL Floor, BTC Impulse Guard & Max-3 Basket
+// ---------------------------------------------------------------------------
+await check('9.1 StrategyEngine enforces >=1.15% structural SL floor, >=2.2% target move & BTC impulse guard', () => {
+  const se = new StrategyEngine();
+  // Create ultra-tight 5M bars around $4.06 (UNI scenario) so raw 5M swing would have been ~0.44%
+  const baseMs = Date.parse('2026-12-07T04:00:00.000Z');
+  const tight5M = Array.from({ length: 24 }, (_, i) => ({
+    time: baseMs + i * 300_000,
+    open: 4.05 + (i * 0.0003),
+    high: 4.06 + (i * 0.0003),
+    low: 4.042 + (i * 0.0003),
+    close: 4.058 + (i * 0.0003),
+    volume: 1000
+  }));
+  const trend1H = Array.from({ length: 48 }, (_, i) => ({
+    time: baseMs - (48 - i) * 3600_000,
+    open: 3.70 + i * 0.007,
+    high: 3.74 + i * 0.007,
+    low: 3.68 + i * 0.007,
+    close: 3.73 + i * 0.007,
+    volume: 5000
+  }));
+
+  const lvls = se.calculateLevelsAndRR(tight5M, trend1H, 'BULLISH', 4.06, 2.0, 26, true);
+  assert.ok(lvls.slPct >= 1.14, `SL must have >= 1.15% noise buffer (got ${lvls.slPct}%)`);
+  assert.ok(lvls.targetPct >= 2.2, `TP must target >= 2.2% so brokerage stays <5% of profit (got ${lvls.targetPct}%)`);
+
+  // Verify V-reversal BTC impulse detection blocks counter-trend altcoin SHORTs
+  const btcPump1H = Array.from({ length: 20 }, (_, i) => {
+    const base = i < 15 ? 44000 : 44000 + (i - 14) * 750;
+    return { time: baseMs + i * 3600_000, open: base - 100, high: base + 200, low: base - 200, close: base };
+  });
+  assert.equal(computeBtcImpulseDirection(btcPump1H), 'BULLISH', 'Rapid +8% BTC recovery must read BULLISH impulse');
+
+  const bearAlt1H = Array.from({ length: 50 }, (_, i) => ({
+    time: baseMs - (50 - i) * 3600_000,
+    open: 0.65 - i * 0.002,
+    high: 0.655 - i * 0.002,
+    low: 0.64 - i * 0.002,
+    close: 0.642 - i * 0.002,
+    volume: 1000
+  }));
+  const bearRes = se.evaluate('DOT', bearAlt1H, tight5M, tight5M, 0.54, '$', 'ETH', {
+    btcMacroDirection: 'UNCLEAR',
+    btcMacroStrong: false,
+    btcImpulseDir: 'BULLISH'
+  });
+  assert.equal(bearRes.state, 'WAIT', 'Counter-BTC-impulse altcoin SHORT must be blocked as WAIT');
+});
+
+await check('9.2 Max-3 basket cap, 5-trade daily cap & +1.4R BE sync in alpha_radar_daemon + signalEngine', () => {
+  assert.equal(getEffectiveMaxTrades(10, 3), 3, 'Excessive 10-slot correlated basket must cap at 3');
+  assert.equal(getEffectiveMaxTrades(2, 3), 2, 'Smaller user preference (2) must be preserved');
+
+  const nowMs = Date.parse('2026-12-07T08:00:00.000Z');
+  const fiveTrades = Array.from({ length: 5 }, (_, i) => ({
+    status: 'CLOSED', rMultiple: 0.4, pnlUSD: 10, closedAt: nowMs - (i + 1) * 600_000
+  }));
+  assert.equal(computeDailyDrawdownStatus(fiveTrades, nowMs).paused, true, 'Default 5-trade daily cap must halt over-trading');
+
+  const radarSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts/alpha_radar_daemon.js'), 'utf8');
+  assert.ok(radarSrc.includes('initRiskDist * 1.4'), 'alpha_radar_daemon must sync to +1.4R BE Lock');
+  assert.ok(radarSrc.includes('entryP * 1.0025'), 'alpha_radar_daemon must lock +0.25% profit-protect BE');
+  assert.equal(radarSrc.includes('.slice(-3);'), false, 'alpha_radar_daemon must inspect all candles since signal issuance');
+
+  const sigSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/engine/signalEngine.js'), 'utf8');
+  assert.ok(sigSrc.includes('initRiskDist * 1.4'), 'SignalEngine must sync to +1.4R BE Lock');
 });
 
 console.log(`\n=== AUDIT SUMMARY: ${passed} checks passed ===`);

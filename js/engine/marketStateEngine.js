@@ -257,7 +257,7 @@ export function computeRiskSyncedSizing({ marginUSD = 20, leverage = 20, entryPr
     const riskBudgetUSD = Math.max(5, +(Math.min(maxMargin, bal * 0.015)).toFixed(2));
     const rawPosByRisk = riskBudgetUSD / slDist;
     const riskNotional = rawPosByRisk * entry;
-    desiredNotional = Math.min(maxNotional, Math.max(Math.min(maxNotional, bal * 0.1), riskNotional));
+    desiredNotional = Math.min(maxNotional, Math.max(50, riskNotional));
   }
 
   const rawPos = desiredNotional / entry;
@@ -275,7 +275,7 @@ export function computeRiskSyncedSizing({ marginUSD = 20, leverage = 20, entryPr
  * Evaluates today's (IST UTC+05:30) closed trades to enforce a daily loss / churn pause
  * and prevent choppy sessions from bleeding brokerage fees and consecutive losses.
  */
-export function computeDailyDrawdownStatus(closedTrades = [], nowMs = Date.now(), maxDailyLossR = -3.0, maxDailyTrades = 12) {
+export function computeDailyDrawdownStatus(closedTrades = [], nowMs = Date.now(), maxDailyLossR = -2.0, maxDailyTrades = 5) {
   const IST_OFFSET_MS = 5.5 * 3600 * 1000;
   const todayIst = new Date(toEpochMs(nowMs) + IST_OFFSET_MS).toISOString().slice(0, 10);
   let dailyTradesCount = 0;
@@ -342,4 +342,38 @@ export function evaluateBtcCascadeShock(btcCandles5M) {
   const blockDirection = dropPct >= 1.8 ? 'LONG' : (pumpPct >= 1.8 ? 'SHORT' : null);
   const cutDirection = dropPct >= 2.6 ? 'LONG' : (pumpPct >= 2.6 ? 'SHORT' : null);
   return { dropPct, pumpPct, blockDirection, cutDirection };
+}
+
+/**
+ * Computes fast 1H BTC directional impulse (4h change + EMA12/26 alignment) so V-reversals
+ * block counter-trend altcoin traps even while lagging 1H EMA50/200 still reads UNCLEAR.
+ */
+export function computeBtcImpulseDirection(btc1HCandles) {
+  if (!Array.isArray(btc1HCandles) || btc1HCandles.length < 14) return null;
+  const closes = btc1HCandles.map(c => Number(c.close) || 0);
+  const calcEma = (vals, p) => {
+    const k = 2 / (p + 1);
+    let e = vals[0];
+    for (let i = 1; i < vals.length; i++) e = vals[i] * k + e * (1 - k);
+    return e;
+  };
+  const ema12 = calcEma(closes, 12);
+  const ema26 = calcEma(closes, 26);
+  const latest = closes[closes.length - 1];
+  const ref4h = Number(btc1HCandles[Math.max(0, btc1HCandles.length - 5)]?.open || closes[0]);
+  if (!(ref4h > 0) || !(latest > 0)) return null;
+  const pct4h = ((latest - ref4h) / ref4h) * 100;
+
+  if (pct4h >= 2.0 && latest > ema12 && ema12 >= ema26) return 'BULLISH';
+  if (pct4h <= -2.0 && latest < ema12 && ema12 <= ema26) return 'BEARISH';
+  return null;
+}
+
+/**
+ * Caps correlated live basket exposure (max 3 concurrent crypto positions by default unless test override >= 900).
+ */
+export function getEffectiveMaxTrades(configuredMax = 2, basketCap = 3) {
+  const n = Math.max(1, parseInt(configuredMax, 10) || 2);
+  if (n >= 900) return n;
+  return Math.min(n, basketCap);
 }

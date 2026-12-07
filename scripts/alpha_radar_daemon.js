@@ -8,7 +8,7 @@
 import { StrategyEngine } from '../js/engine/strategyEngine.js';
 import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
 import { formatLevelPrice, isStablecoinAsset, MAX_CONCURRENT_SIGNALS } from '../js/engine/signalEngine.js';
-import { toEpochMs } from '../js/engine/marketStateEngine.js';
+import { toEpochMs, computeBtcImpulseDirection } from '../js/engine/marketStateEngine.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im56dm5qZm9ndnd2Z2pnYnFxc3h5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE2Mjc2NTAsImV4cCI6MjEwNzIwMzY1MH0._1SPrzenFcZOB7pM0FsO0Nc82DUmTJP74LWGZp6b7wU';
@@ -123,10 +123,12 @@ async function runDaemon() {
 
   let btcMacroDirection = null;
   let btcMacroStrong = false;
+  let btcImpulseDir = null;
   if (btc1HCandles && btc1HCandles.length >= 20) {
     const btcHtf = strategyEngine.calculateHTFTrend(btc1HCandles);
     btcMacroDirection = btcHtf.direction;
     btcMacroStrong = !btcHtf.isChop && (btcHtf.adx || 0) >= 22;
+    btcImpulseDir = computeBtcImpulseDirection(btc1HCandles);
   }
 
   const updatedSignals = [];
@@ -156,7 +158,7 @@ async function runDaemon() {
           try { meta = JSON.parse(sig.strategy); } catch (e) {}
         }
         const sigIssuedAt = Number(meta.issuedAt) || new Date(sig.created_at).getTime() || now;
-        const candlesSinceIssue = c5M.filter(c => (c.time + 5 * 60 * 1000) >= sigIssuedAt).slice(-3);
+        const candlesSinceIssue = c5M.filter(c => (c.time + 5 * 60 * 1000) >= sigIssuedAt);
         const evalCandles = candlesSinceIssue.length > 0 ? candlesSinceIssue : [c5M[c5M.length - 1]];
         const candleHigh = Math.max(...evalCandles.map(c => c.high), currentPrice);
         const candleLow = Math.min(...evalCandles.map(c => c.low), currentPrice);
@@ -177,7 +179,9 @@ async function runDaemon() {
 
           if (expired) {
             sig.status = 'SIGNAL_EXPIRED';
+            meta.closedAt = now;
             sig.closed_at = new Date(now).toISOString();
+            sig.strategy = JSON.stringify(meta);
             updatedSignals.push(sig);
           } else if (trendFlipped) {
             sig.status = 'SIGNAL_INVALIDATED';
@@ -235,9 +239,10 @@ async function runDaemon() {
             updatedSignals.push(sig);
             console.log(`[EXPIRED] ${asset} ${sig.direction} archived after 6h chop.`);
           } else if (!meta.breakEvenLocked && initRiskDist > 0 && entryP > 0) {
-            const reachedOneR = isLong ? (candleHigh >= entryP + initRiskDist) : (candleLow <= entryP - initRiskDist);
-            if (reachedOneR) {
-              const bePrice = formatLevelPrice(isLong ? (entryP * 1.0012) : (entryP * 0.9988), asset);
+            const beTriggerDist = initRiskDist * 1.4;
+            const reachedBeTrigger = isLong ? (candleHigh >= entryP + beTriggerDist) : (candleLow <= entryP - beTriggerDist);
+            if (reachedBeTrigger) {
+              const bePrice = formatLevelPrice(isLong ? (entryP * 1.0025) : (entryP * 0.9975), asset);
               const tightens = isLong ? (bePrice > slP && bePrice < tpP) : (bePrice < slP && bePrice > tpP);
               if (tightens) {
                 meta.initialStopLoss = initSl;
@@ -245,7 +250,7 @@ async function runDaemon() {
                 sig.stop_loss = bePrice;
                 sig.strategy = JSON.stringify(meta);
                 updatedSignals.push(sig);
-                console.log(`[BE LOCKED] ${asset} ${sig.direction} reached +1R — SL protected at $${bePrice}.`);
+                console.log(`[BE LOCKED] ${asset} ${sig.direction} reached +1.4R — SL protected (+0.25%) at $${bePrice}.`);
               }
             }
           }
@@ -288,7 +293,7 @@ async function runDaemon() {
         currentPrice,
         '$',
         'ETH',
-        { userStandards, eventRisk, btcMacroDirection, btcMacroStrong }
+        { userStandards, eventRisk, btcMacroDirection, btcMacroStrong, btcImpulseDir }
       );
 
       // 🔒 STRICT INSTITUTIONAL GATE: Require CONFIRMED state + configured confluence + realistic structural RR

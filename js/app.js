@@ -11,7 +11,7 @@ import { ChartManager } from './ui/chartManager.js';
 import { TerminalUI } from './ui/terminalUI.js';
 import { AuthManager } from './auth/authManager.js';
 import { SignalEngine, classifyClosedSignalOutcome, isStablecoinAsset } from './engine/signalEngine.js';
-import { toEpochMs, computeRiskSyncedSizing, computeDailyDrawdownStatus, evaluateBtcCascadeShock } from './engine/marketStateEngine.js';
+import { toEpochMs, computeRiskSyncedSizing, computeDailyDrawdownStatus, evaluateBtcCascadeShock, computeBtcImpulseDirection, getEffectiveMaxTrades } from './engine/marketStateEngine.js';
 
 /**
  * Main Application Orchestrator
@@ -1307,8 +1307,9 @@ class App {
         // ⚡ Immediate Auto-Pilot Execution for Active Tradeable Signals
         if (this.autoPilotEnabled) {
           const settings = this.getAutoPilotSettings();
+          const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
           for (const cs of cloudSignals) {
-            if (this.paperTrader.openPositions.length >= settings.maxTrades) break;
+            if (this.paperTrader.openPositions.length >= effectiveMax) break;
             if (this._filledSignalIds && this._filledSignalIds.has(cs.id)) continue;
 
             let csMeta = {};
@@ -1578,24 +1579,27 @@ class App {
     const eventRisk = this.newsEngine.getOverallEventRisk(targetAsset, 'Crypto');
     const settings = this.getAutoPilotSettings();
 
-    // Compute BTC Macro Directional Bias for correlation guard on altcoins
+    // Compute BTC Macro Directional Bias & Fast V-Reversal Impulse Guard for altcoins
     let btcMacroDirection = null;
     let btcMacroStrong = false;
+    let btcImpulseDir = null;
     if (targetAsset !== 'BTC') {
       const btcCachedEval = this.strategyEngine?.lastEvaluations?.get('BTC');
       if (btcCachedEval?.htfTrend) {
         btcMacroDirection = btcCachedEval.htfTrend.direction;
         btcMacroStrong = !btcCachedEval.htfTrend.isChop && (btcCachedEval.htfTrend.adx || 0) >= 22;
-      } else {
-        try {
-          const btc1H = await adapter.getHistoricalCandles('BTC', '1H');
-          if (btc1H && btc1H.length >= 20) {
+      }
+      try {
+        const btc1H = await adapter.getHistoricalCandles('BTC', '1H');
+        if (btc1H && btc1H.length >= 14) {
+          btcImpulseDir = computeBtcImpulseDirection(btc1H);
+          if (!btcMacroDirection && btc1H.length >= 20) {
             const btcHtf = this.strategyEngine.calculateHTFTrend(btc1H);
             btcMacroDirection = btcHtf.direction;
             btcMacroStrong = !btcHtf.isChop && (btcHtf.adx || 0) >= 22;
           }
-        } catch (e) {}
-      }
+        }
+      } catch (e) {}
     }
 
     // Strategy Evaluation with Multi-Factor Confluence & Event Shield
@@ -1607,7 +1611,7 @@ class App {
       currentPrice,
       currencySymbol,
       relatedAsset,
-      { sentiment, fundingData, eventRisk, userStandards: settings, btcMacroDirection, btcMacroStrong }
+      { sentiment, fundingData, eventRisk, userStandards: settings, btcMacroDirection, btcMacroStrong, btcImpulseDir }
     );
 
     const isSynthetic = typeof adapter.isAssetSynthetic === 'function' ? adapter.isAssetSynthetic(targetAsset) : false;
@@ -1982,14 +1986,15 @@ class App {
 
     try {
       const settings = this.getAutoPilotSettings();
-      const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -3.0, 12);
+      const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
+      const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 5);
       if (dailyGuard.paused && settings.maxTrades < 900) {
         console.log(`[Auto-Pilot Shield] ${dailyGuard.reason} — pausing new entries until next IST session.`);
         return;
       }
 
       const openPositions = this.paperTrader.openPositions;
-      if (openPositions.length >= settings.maxTrades) return;
+      if (openPositions.length >= effectiveMax) return;
 
       // Refresh BTC 5M cascade state BEFORE opening new trades (never enter counter-cascade into an instant cut!)
       const adapter = this.getActiveAdapter();
@@ -2102,7 +2107,7 @@ class App {
 
       for (const setup of eligibleSetups) {
         if (!this.autoPilotEnabled) break;
-        if (this.paperTrader.openPositions.length >= settings.maxTrades) break;
+        if (this.paperTrader.openPositions.length >= effectiveMax) break;
         console.log(`[Auto-Pilot Swarm] Autonomous execution triggered for ${setup.asset} (${setup.proposedDir}) at ${setup.confluenceScore}% confluence`);
         await this.processAutoPilotExecution(setup.asset, setup.proposedDir, setup.strategyResult);
       }
@@ -2273,7 +2278,8 @@ class App {
   async handleAutoPilotSignalFill(signal) {
     if (!signal || !this.autoPilotEnabled) return;
     const settings = this.getAutoPilotSettings();
-    const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -3.0, 12);
+    const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
+    const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 5);
     if (dailyGuard.paused && settings.maxTrades < 900) {
       console.log(`[Auto-Pilot Fill] Paused: ${dailyGuard.reason}`);
       return;
@@ -2281,8 +2287,8 @@ class App {
     const sigDir = (signal.direction || 'LONG').toUpperCase();
 
     // 1. Check max concurrent trades limit
-    if (settings.maxTrades < 900 && this.paperTrader.openPositions.length >= settings.maxTrades) {
-      console.warn(`[Auto-Pilot Fill] Max ${settings.maxTrades} trades already open. Skipping fill for ${signal.asset}.`);
+    if (effectiveMax < 900 && this.paperTrader.openPositions.length >= effectiveMax) {
+      console.warn(`[Auto-Pilot Fill] Max ${effectiveMax} trades already open. Skipping fill for ${signal.asset}.`);
       return;
     }
 
@@ -2445,18 +2451,19 @@ class App {
       return;
     }
 
-    // 1. Max Concurrent Trades Guardrail (Bypassed when >= 900 for testing)
-    if (settings.maxTrades < 900 && currentOpenCount >= settings.maxTrades) {
+    // 1. Max Concurrent Trades Guardrail (Capped at 3 correlated crypto positions unless test override >= 900)
+    const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
+    if (effectiveMax < 900 && currentOpenCount >= effectiveMax) {
       this.ui.appendAutonomousDecisionCard({
         action: 'SKIPPED',
         asset,
         direction,
         openCount: currentOpenCount,
-        maxTrades: settings.maxTrades,
-        skipReason: `Max ${settings.maxTrades} Concurrent Trades Limit Reached`,
-        skipExplanation: `Auto-Pilot currently holds ${currentOpenCount} active open positions (${openPositions.map(p => p.asset).join(', ')}). To prevent portfolio over-exposure, new entries are strictly capped until an existing trade hits TP or SL.`
+        maxTrades: effectiveMax,
+        skipReason: `Max ${effectiveMax} Concurrent Trades Limit Reached`,
+        skipExplanation: `Auto-Pilot currently holds ${currentOpenCount} active open positions (${openPositions.map(p => p.asset).join(', ')}). To prevent correlated basket over-exposure & fee bleed, new entries are strictly capped until an existing trade hits TP or SL.`
       });
-      this.ui.showToast('⚠️ Auto-Pilot Throttled', `Max ${settings.maxTrades} concurrent positions active. Capital protection preserved.`, 'warning');
+      this.ui.showToast('⚠️ Auto-Pilot Throttled', `Max ${effectiveMax} concurrent positions active. Capital protection preserved.`, 'warning');
       return;
     }
 

@@ -45,12 +45,14 @@ export class StrategyEngine {
       });
     }
 
-    // 🔒 BTC MACRO REGIME ALIGNMENT SHIELD:
-    // Avoid counter-trend altcoin traps when BTC 1H has strong directional momentum
+    // 🔒 BTC MACRO REGIME & LIVE IMPULSE ALIGNMENT SHIELD:
+    // Avoid counter-trend altcoin traps when BTC 1H has strong directional momentum OR rapid V-reversal impulse
     const btcMacroDir = externalTelemetry?.btcMacroDirection;
     const btcMacroStrong = !!externalTelemetry?.btcMacroStrong;
-    if (targetAsset !== 'BTC' && btcMacroStrong && btcMacroDir && btcMacroDir !== 'UNCLEAR' && htfTrend.direction !== btcMacroDir) {
-      return this.createState('WAIT', `BTC Macro Shield: 1H BTC is strongly ${btcMacroDir}. Counter-trend ${htfTrend.direction === 'BULLISH' ? 'LONG' : 'SHORT'} on ${targetAsset} throttled.`, {
+    const btcImpulseDir = externalTelemetry?.btcImpulseDir;
+    const activeBtcBias = btcMacroStrong ? btcMacroDir : btcImpulseDir;
+    if (targetAsset !== 'BTC' && activeBtcBias && activeBtcBias !== 'UNCLEAR' && htfTrend.direction !== activeBtcBias) {
+      return this.createState('WAIT', `BTC Macro Shield: BTC 1H impulse is ${activeBtcBias}. Counter-trend ${htfTrend.direction === 'BULLISH' ? 'LONG' : 'SHORT'} on ${targetAsset} blocked.`, {
         htfTrend,
         targetAsset
       });
@@ -621,18 +623,18 @@ export class StrategyEngine {
     const rawSl = trendDirection === 'BULLISH' ? (swingLow5m - wickPad) : (swingHigh5m + wickPad);
     const rawRisk = Math.abs(entryPrice - rawSl);
 
-    const minRisk = Math.max(atr5m * 1.1, entryPrice * 0.0045); // Minimum 0.45% so spread/wicks never shake out
-    const maxRisk = Math.min(entryPrice * 0.025, Math.max(atr1h * 1.4, entryPrice * 0.016)); // Cap 1.6% - 2.5%
+    const minRisk = Math.max(atr5m * 1.5, entryPrice * 0.0115); // Minimum 1.15% structural SL prevents 5M wick sweeps & fee dominance
+    const maxRisk = Math.min(entryPrice * 0.028, Math.max(atr1h * 1.6, entryPrice * 0.020)); // Cap 2.0% - 2.8%
 
     const slTooWide = rawRisk > (maxRisk * 1.45);
     const riskDist = Math.min(maxRisk, Math.max(minRisk, rawRisk));
     const stopLoss = trendDirection === 'BULLISH' ? (entryPrice - riskDist) : (entryPrice + riskDist);
 
-    // 2. Dynamic 1H Liquidity Pools & Realistic Target Feasibility
-    const minWantedReward = riskDist * rrMult;
+    // 2. Dynamic 1H Liquidity Pools & Realistic Target Feasibility (min 2.2% move keeps 0.10% fee < 4.5% of reward)
+    const minWantedReward = Math.max(riskDist * rrMult, entryPrice * 0.022);
     const isStrongMomentum = (adx !== null && adx >= 26) || isWhaleVolume;
-    const maxAtrReach = atr1h * (isStrongMomentum ? 7.8 : 5.4);
-    const maxReachDist = Math.max(maxAtrReach, entryPrice * (isStrongMomentum ? 0.055 : 0.032));
+    const maxAtrReach = atr1h * (isStrongMomentum ? 8.0 : 6.0);
+    const maxReachDist = Math.max(maxAtrReach, entryPrice * (isStrongMomentum ? 0.065 : 0.042));
 
     const h1Slice = (candles1H && candles1H.length >= 8) ? candles1H.slice(-48) : [];
     const swingPools = [];

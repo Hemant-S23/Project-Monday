@@ -19,7 +19,8 @@ import {
   resolveFillWithinCandle,
   assertPriceWithinCandle,
   computeRiskSyncedSizing,
-  computeDailyDrawdownStatus
+  computeDailyDrawdownStatus,
+  getEffectiveMaxTrades
 } from '../js/engine/marketStateEngine.js';
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co').trim();
@@ -371,14 +372,15 @@ async function main() {
   }
 
   // 4. Evaluate SIGNAL_ACTIVE rows for new Auto-Pilot entries
-  const dailyGuard = computeDailyDrawdownStatus(closedTrades, Date.now(), -3.0, 12);
+  const dailyGuard = computeDailyDrawdownStatus(closedTrades, Date.now(), -2.0, 5);
   if (dailyGuard.paused) {
     console.log(`[Cloud Auto-Pilot] Capital Protection Pause: ${dailyGuard.reason}`);
     return;
   }
 
-  if (stillOpen.length >= settings.maxTrades) {
-    console.log(`[Cloud Auto-Pilot] Max ${settings.maxTrades} trades open (${stillOpen.length}). No new entries.`);
+  const effectiveMaxTrades = getEffectiveMaxTrades(settings.maxTrades, 3);
+  if (stillOpen.length >= effectiveMaxTrades) {
+    console.log(`[Cloud Auto-Pilot] Max ${effectiveMaxTrades} trades open (${stillOpen.length}). No new entries.`);
     return;
   }
 
@@ -399,7 +401,7 @@ async function main() {
   }
 
   for (const sig of activeSignals) {
-    if (stillOpen.length >= settings.maxTrades) break;
+    if (stillOpen.length >= effectiveMaxTrades) break;
     if (!sig.asset || isStablecoinAsset(sig.asset) || tradedSignalIds.has(sig.id)) continue;
 
     let sigMeta = {};

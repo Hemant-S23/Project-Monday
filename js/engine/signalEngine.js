@@ -794,11 +794,12 @@ export class SignalEngine {
             }
 
             if (!sig.breakEvenLocked && initRiskDist > 0 && sig.entryPrice > 0) {
-              const reachedOneR = isLong
-                ? (candle.high >= sig.entryPrice + initRiskDist)
-                : (candle.low <= sig.entryPrice - initRiskDist);
-              if (reachedOneR) {
-                const beLevel = formatLevelPrice(isLong ? sig.entryPrice * 1.0012 : sig.entryPrice * 0.9988, sig.asset);
+              const beTriggerDist = initRiskDist * 1.4;
+              const reachedBeTrigger = isLong
+                ? (candle.high >= sig.entryPrice + beTriggerDist)
+                : (candle.low <= sig.entryPrice - beTriggerDist);
+              if (reachedBeTrigger) {
+                const beLevel = formatLevelPrice(isLong ? sig.entryPrice * 1.0025 : sig.entryPrice * 0.9975, sig.asset);
                 const tightens = isLong ? (beLevel > sig.stopLossPrice && beLevel < sig.takeProfitPrice) : (beLevel < sig.stopLossPrice && beLevel > sig.takeProfitPrice);
                 if (tightens) {
                   sig.stopLossPrice = beLevel;

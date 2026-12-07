@@ -59,7 +59,7 @@ import { StrategyEngine } from './js/engine/strategyEngine.js';
 import { NewsContextEngine } from './js/engine/newsContextEngine.js';
 import { PaperTrader } from './js/paperTrading/paperTrader.js';
 import { DerivativesEngine } from './js/engine/derivativesEngine.js';
-import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution, computeRiskSyncedSizing, computeDailyDrawdownStatus } from './js/engine/marketStateEngine.js';
+import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution, computeRiskSyncedSizing, computeDailyDrawdownStatus, computeBtcImpulseDirection, getEffectiveMaxTrades } from './js/engine/marketStateEngine.js';
 
 // Supabase Configuration
 const SUPABASE_URL = 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
@@ -351,7 +351,8 @@ class MondayAutoPilotDaemon {
           // verify that live price is still healthy between SL and TP, and execute the desk position!
           const settings = this.getAutoPilotSettings();
           const alreadyOpen = this.paperTrader.openPositions.some(p => p.asset === sig.asset);
-          if (!alreadyOpen && this.paperTrader.openPositions.length < settings.maxTrades && this.autoPilotEnabled !== false && settings.autoPilotEnabled !== false) {
+          const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
+          if (!alreadyOpen && this.paperTrader.openPositions.length < effectiveMax && this.autoPilotEnabled !== false && settings.autoPilotEnabled !== false) {
             const isInsideLevels = isLong ? (currentPrice > slP && currentPrice < tpP) : (currentPrice < slP && currentPrice > tpP);
             const targetDistance = Math.abs(tpP - entryP);
             const currentDistance = isLong ? (currentPrice - entryP) : (entryP - currentPrice);
@@ -692,6 +693,20 @@ class MondayAutoPilotDaemon {
       const related5M = this.candleCache[`${relatedAsset}_300`] || candles5M;
 
       const settings = this.getAutoPilotSettings();
+      let btcMacroDirection = null;
+      let btcMacroStrong = false;
+      let btcImpulseDir = null;
+      if (asset !== 'BTC') {
+        const btc1H = this.candleCache['BTC_3600'] || await this.fetchCandles('BTC', 3600);
+        if (btc1H && btc1H.length >= 14) {
+          btcImpulseDir = computeBtcImpulseDirection(btc1H);
+          if (btc1H.length >= 20) {
+            const btcHtf = this.strategyEngine.calculateHTFTrend(btc1H);
+            btcMacroDirection = btcHtf.direction;
+            btcMacroStrong = !btcHtf.isChop && (btcHtf.adx || 0) >= 22;
+          }
+        }
+      }
 
       const strategyResult = this.strategyEngine.evaluate(
         asset,
@@ -701,7 +716,7 @@ class MondayAutoPilotDaemon {
         currentPrice,
         '$',
         relatedAsset,
-        { userStandards: settings }
+        { userStandards: settings, btcMacroDirection, btcMacroStrong, btcImpulseDir }
       );
 
       // Event Risk Shield
@@ -777,13 +792,14 @@ class MondayAutoPilotDaemon {
         }
 
         // Enforce maximum concurrent active basket limit (e.g. 10 trades)
-        const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -3.0, 12);
+        const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 5);
       if (dailyGuard.paused && (settings.maxTrades || 5) < 900) {
         this.log(`🛡️ [Daily Capital Guard] ${dailyGuard.reason} — skipping new entries for today.`, 'INFO');
         return;
       }
 
-      if (this.paperTrader.openPositions.length >= settings.maxTrades) {
+      const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
+      if (this.paperTrader.openPositions.length >= effectiveMax) {
           return;
         }
 
@@ -829,8 +845,9 @@ class MondayAutoPilotDaemon {
     if (settings.autoPilotEnabled === false || this.autoPilotEnabled === false) return;
 
     // Enforce maximum concurrent active basket limit
-    if (this.paperTrader.openPositions.length >= settings.maxTrades) {
-      this.log(`[Auto-Pilot Signal Fill] Max trades (${settings.maxTrades}) reached. Skipping ${sig.asset}.`, 'INFO');
+    const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
+    if (this.paperTrader.openPositions.length >= effectiveMax) {
+      this.log(`[Auto-Pilot Signal Fill] Max trades (${effectiveMax}) reached. Skipping ${sig.asset}.`, 'INFO');
       return;
     }
 

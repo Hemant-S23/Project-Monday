@@ -1368,14 +1368,14 @@ class App {
               if (!inZone) continue;
 
               // Anti-Chasing & Honest Fill Guard: never enter retroactively at stale signal.entry_price
-              // if price already ran >35% toward TP, or remaining R:R dropped below 1.5
+              // if price already ran >25% toward TP, or remaining R:R dropped below 1.35
               const totalRun = Math.abs(tpP - origEntry);
               const chasedDist = isLong ? Math.max(0, curP - origEntry) : Math.max(0, origEntry - curP);
               const chasedPct = totalRun > 0 ? (chasedDist / totalRun) : 1;
               const remRisk = Math.abs(curP - slP);
               const remReward = Math.abs(tpP - curP);
               const remRR = remRisk > 0 ? (remReward / remRisk) : 0;
-              if (chasedPct > 0.35 || remRR < 1.5) continue;
+              if (chasedPct > 0.25 || remRR < 1.35) continue;
 
               await this.handleAutoPilotSignalFill({
                 id: cs.id,
@@ -2005,7 +2005,7 @@ class App {
     try {
       const settings = this.getAutoPilotSettings();
       const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
-      const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 5);
+      const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.5, 8);
       if (dailyGuard.paused && settings.maxTrades < 900) {
         console.log(`[Auto-Pilot Shield] ${dailyGuard.reason} — pausing new entries until next IST session.`);
         return;
@@ -2297,7 +2297,7 @@ class App {
     if (!signal || !this.autoPilotEnabled) return;
     const settings = this.getAutoPilotSettings();
     const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
-    const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 5);
+    const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.5, 8);
     if (dailyGuard.paused && settings.maxTrades < 900) {
       console.log(`[Auto-Pilot Fill] Paused: ${dailyGuard.reason}`);
       return;
@@ -2366,11 +2366,14 @@ class App {
     if (sigDir === 'SHORT' && (liveP >= slNum || liveP <= tpNum)) return;
 
     const fillEntry = liveP;
+    const totalBlueprintRun = Math.abs(tpNum - signalLimit);
+    const chasedDist = sigDir === 'LONG' ? Math.max(0, fillEntry - signalLimit) : Math.max(0, signalLimit - fillEntry);
+    const chasedPct = totalBlueprintRun > 0 ? (chasedDist / totalBlueprintRun) : 0;
     const remRisk = Math.abs(fillEntry - slNum);
     const remReward = Math.abs(tpNum - fillEntry);
     const remRR = remRisk > 0 ? +(remReward / remRisk).toFixed(2) : 0;
-    const minReqRR = Number(settings.minRR) || 2.0;
-    if (remRR < minReqRR) return;
+    const minFillRR = Math.max(1.35, +((Number(settings.minRR) || 2.0) - 0.65).toFixed(2));
+    if (chasedPct > 0.25 || remRR < minFillRR) return;
 
     const lev = settings.leverage || 20;
     const { posSize, notional, marginUsed, actualRiskUSD } = computeRiskSyncedSizing({

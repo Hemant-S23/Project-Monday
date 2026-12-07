@@ -275,7 +275,7 @@ export function computeRiskSyncedSizing({ marginUSD = 20, leverage = 20, entryPr
  * Evaluates today's (IST UTC+05:30) closed trades to enforce a daily loss / churn pause
  * and prevent choppy sessions from bleeding brokerage fees and consecutive losses.
  */
-export function computeDailyDrawdownStatus(closedTrades = [], nowMs = Date.now(), maxDailyLossR = -2.0, maxDailyTrades = 5) {
+export function computeDailyDrawdownStatus(closedTrades = [], nowMs = Date.now(), maxDailyLossR = -2.5, maxDailyTrades = 8) {
   const IST_OFFSET_MS = 5.5 * 3600 * 1000;
   const todayIst = new Date(toEpochMs(nowMs) + IST_OFFSET_MS).toISOString().slice(0, 10);
   let dailyTradesCount = 0;

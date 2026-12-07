@@ -617,7 +617,7 @@ await check('9.1 StrategyEngine enforces >=1.15% structural SL floor, >=2.2% tar
   assert.equal(bearRes.state, 'WAIT', 'Counter-BTC-impulse altcoin SHORT must be blocked as WAIT');
 });
 
-await check('9.2 Max-3 basket cap, 5-trade daily cap & +1.4R BE sync in alpha_radar_daemon + signalEngine', () => {
+await check('9.2 Max-3 basket cap, 8-trade daily cap & +1.4R BE sync in alpha_radar_daemon + signalEngine', () => {
   assert.equal(getEffectiveMaxTrades(10, 3), 3, 'Excessive 10-slot correlated basket must cap at 3');
   assert.equal(getEffectiveMaxTrades(2, 3), 2, 'Smaller user preference (2) must be preserved');
 
@@ -625,7 +625,11 @@ await check('9.2 Max-3 basket cap, 5-trade daily cap & +1.4R BE sync in alpha_ra
   const fiveTrades = Array.from({ length: 5 }, (_, i) => ({
     status: 'CLOSED', rMultiple: 0.4, pnlUSD: 10, closedAt: nowMs - (i + 1) * 600_000
   }));
-  assert.equal(computeDailyDrawdownStatus(fiveTrades, nowMs).paused, true, 'Default 5-trade daily cap must halt over-trading');
+  assert.equal(computeDailyDrawdownStatus(fiveTrades, nowMs).paused, false, '5 closed winning/neutral trades must NOT freeze Auto-Pilot prematurely');
+  const eightTrades = Array.from({ length: 8 }, (_, i) => ({
+    status: 'CLOSED', rMultiple: 0.4, pnlUSD: 10, closedAt: nowMs - (i + 1) * 600_000
+  }));
+  assert.equal(computeDailyDrawdownStatus(eightTrades, nowMs).paused, true, 'Default 8-trade daily cap must halt over-trading');
 
   const radarSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts/alpha_radar_daemon.js'), 'utf8');
   assert.ok(radarSrc.includes('initRiskDist * 1.4'), 'alpha_radar_daemon must sync to +1.4R BE Lock');
@@ -650,6 +654,26 @@ await check('9.3 RSS Event Shield scopes non-systemic headlines to mentioned coi
 
   const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
   assert.ok(appSrc.includes('ensureAssetInitialized(a)'), 'app.js must warm cold SIGNAL_ACTIVE altcoin prices before fill loop');
+});
+
+await check('9.4 Live fill guard tolerates realistic 1-tick bounce on 1:2 signals in app.js & autopilot_cloud_daemon', () => {
+  const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
+  const cloudSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts/autopilot_cloud_daemon.js'), 'utf8');
+  const guardExpr = 'const minFillRR = Math.max(1.35, +((Number(settings.minRR) || 2.0) - 0.65).toFixed(2));';
+
+  assert.ok(appSrc.includes(guardExpr), 'app.js handleAutoPilotSignalFill must relax live fill floor to minFillRR');
+  assert.ok(appSrc.includes('chasedPct > 0.25 || remRR < 1.35'), 'app.js cloud signal loop must align with minFillRR floor');
+  assert.ok(cloudSrc.includes(guardExpr), 'autopilot_cloud_daemon.js must relax live fill floor to minFillRR');
+
+  // Verify a +0.1% tick above entry on a BTC 1:2.03 blueprint passes the fill guard
+  const origEntry = 48014.2;
+  const slP = 47468.3;
+  const tpP = 49122.8;
+  const curP = origEntry * 1.001;
+  const chasedPct = Math.max(0, curP - origEntry) / Math.abs(tpP - origEntry);
+  const remRR = Math.abs(tpP - curP) / Math.abs(curP - slP);
+  const minFillRR = Math.max(1.35, +(2.0 - 0.65).toFixed(2));
+  assert.equal(chasedPct > 0.25 || remRR < minFillRR, false, `Realistic +0.1% bounce must pass fill guard (remRR=${remRR.toFixed(2)})`);
 });
 
 console.log(`\n=== AUDIT SUMMARY: ${passed} checks passed ===`);

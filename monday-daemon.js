@@ -792,7 +792,7 @@ class MondayAutoPilotDaemon {
         }
 
         // Enforce maximum concurrent active basket limit (e.g. 10 trades)
-        const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 5);
+        const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.5, 8);
       if (dailyGuard.paused && (settings.maxTrades || 5) < 900) {
         this.log(`🛡️ [Daily Capital Guard] ${dailyGuard.reason} — skipping new entries for today.`, 'INFO');
         return;

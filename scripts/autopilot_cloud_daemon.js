@@ -372,7 +372,7 @@ async function main() {
   }
 
   // 4. Evaluate SIGNAL_ACTIVE rows for new Auto-Pilot entries
-  const dailyGuard = computeDailyDrawdownStatus(closedTrades, Date.now(), -2.0, 5);
+  const dailyGuard = computeDailyDrawdownStatus(closedTrades, Date.now(), -2.5, 8);
   if (dailyGuard.paused) {
     console.log(`[Cloud Auto-Pilot] Capital Protection Pause: ${dailyGuard.reason}`);
     return;
@@ -451,8 +451,8 @@ async function main() {
     const remRisk = Math.abs(curPrice - sl);
     const remReward = Math.abs(tp - curPrice);
     const remRR = remRisk > 0 ? +(remReward / remRisk).toFixed(2) : 0;
-    const minReqRR = Number(settings.minRR) || 2.0;
-    if (chasedPct > 0.30 || remRR < minReqRR) continue;
+    const minFillRR = Math.max(1.35, +((Number(settings.minRR) || 2.0) - 0.65).toFixed(2));
+    if (chasedPct > 0.25 || remRR < minFillRR) continue;
 
     const entry = curPrice;
     const now = Date.now();

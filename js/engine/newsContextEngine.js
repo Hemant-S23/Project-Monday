@@ -158,15 +158,15 @@ export class NewsContextEngine {
             };
           });
 
-          // Check if any recent article (within last 2 hours) is an EXTREME existential/systemic crisis
-          // Routine headlines mentioning "binance", "coinbase", or "sec" must NEVER panic-kill all open trades!
-          const systemicShockPattern = /\b(flash\s*crash|trading\s*halt|emergency\s*rate|emergency\s*cut|war\s*declared|missile\s*strike|sanctions\s*imposed|tether\s*depeg|usdc\s*depeg|binance\s*(hack|insolven|bankrupt)|coinbase\s*(hack|insolven|bankrupt)|exchange\s*(insolven|bankrupt))\b/i;
+          // Check if any recent article (within last 30 minutes) is an EXTREME existential/systemic crisis
+          // Coin-specific hacks/lawsuits only shield that mentioned asset; global 'Crypto' shield requires systemic depeg/exchange collapse.
+          const systemicShockPattern = /\b(flash\s*crash|trading\s*halt|emergency\s*rate|emergency\s*cut|tether\s*depeg|usdc\s*depeg|usdt\s*depeg|binance\s*(hack|hacked|insolven|bankrupt)|coinbase\s*(hack|hacked|insolven|bankrupt)|exchange\s*(insolven|bankrupt))\b/i;
           const severeExistentialPattern = /\b(hack|hacked|exploit|exploited|insolvent|insolvency|bankrupt|bankruptcy|depeg|depegged|trading\s*halt|flash\s*crash)\b/i;
-          const knownCoins = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'NEAR', 'ARB', 'OP', 'SUI', 'APT', 'INJ', 'UNI', 'LTC', 'BCH', 'SHIB', 'PEPE', 'GRT', 'AXS', 'IO'];
+          const knownCoins = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'NEAR', 'ARB', 'OP', 'SUI', 'APT', 'INJ', 'UNI', 'LTC', 'BCH', 'SHIB', 'PEPE', 'GRT', 'AXS', 'IO', 'FIL', 'ALGO', 'AAVE'];
 
           for (const art of this.liveRssArticles.slice(0, 3)) {
             const ageMs = now - (art.timestamp || now);
-            if (ageMs > 2 * 3600 * 1000) continue; // Stale RSS items (>2h) never trigger emergency shield
+            if (ageMs > 30 * 60 * 1000) continue; // Only fresh RSS catalysts (<= 30m) shield entries
 
             const titleLower = art.title.toLowerCase();
             const hasRecovery = benignRecoveryPattern.test(titleLower);

@@ -1308,6 +1308,25 @@ class App {
         if (this.autoPilotEnabled) {
           const settings = this.getAutoPilotSettings();
           const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
+          const adapter = this.getActiveAdapter();
+
+          // Warm live feed prices for uninitialized SIGNAL_ACTIVE coins immediately on boot
+          if (adapter && typeof adapter.ensureAssetInitialized === 'function' && this.paperTrader.openPositions.length < effectiveMax) {
+            const coldAssets = [];
+            for (const cs of cloudSignals) {
+              if (cs.status !== 'SIGNAL_ACTIVE' || !cs.asset || isStablecoinAsset(cs.asset)) continue;
+              const alreadyHave = this.paperTrader.openPositions.some(p => p.asset === cs.asset);
+              const hasLive = typeof adapter.hasLivePrice === 'function' && adapter.hasLivePrice(cs.asset);
+              if (!alreadyHave && !hasLive && !coldAssets.includes(cs.asset)) {
+                coldAssets.push(cs.asset);
+              }
+              if (coldAssets.length >= 4) break;
+            }
+            if (coldAssets.length > 0) {
+              await Promise.all(coldAssets.map(a => adapter.ensureAssetInitialized(a).catch(() => {})));
+            }
+          }
+
           for (const cs of cloudSignals) {
             if (this.paperTrader.openPositions.length >= effectiveMax) break;
             if (this._filledSignalIds && this._filledSignalIds.has(cs.id)) continue;
@@ -1337,7 +1356,6 @@ class App {
             if (recentlyClosed) continue;
 
             if (cs.status === 'SIGNAL_ACTIVE' && !alreadyOpen) {
-              const adapter = this.getActiveAdapter();
               const hasLive = adapter && (typeof adapter.hasLivePrice !== 'function' || adapter.hasLivePrice(cs.asset));
               const curP = hasLive ? Number(adapter.getCurrentPrice(cs.asset) || 0) : 0;
               if (!curP || curP <= 0) continue;
@@ -2364,11 +2382,6 @@ class App {
     });
     const rr = remRR;
 
-    // Lock before executing to prevent async race duplicates
-    if (signal.id && this._filledSignalIds) this._filledSignalIds.add(signal.id);
-    this.setAssetCooldown(signal.asset, sigDir, 15 * 60 * 1000);
-    this.markSetupExhausted(signal.asset, sigDir, signal.entryPrice, signal.takeProfitPrice, 30 * 60 * 1000);
-
     const activeCandle = adapter.getActiveCandle ? adapter.getActiveCandle(signal.asset, '5M') : null;
     const trade = this.paperTrader.executePaperTrade({
       asset: signal.asset,
@@ -2390,6 +2403,10 @@ class App {
     });
 
     if (trade) {
+      // Lock ONLY after trade actually executes cleanly (failed invariant checks never burn a valid signal!)
+      if (signal.id && this._filledSignalIds) this._filledSignalIds.add(signal.id);
+      this.setAssetCooldown(signal.asset, sigDir, 15 * 60 * 1000);
+      this.markSetupExhausted(signal.asset, sigDir, signal.entryPrice, signal.takeProfitPrice, 30 * 60 * 1000);
       trade.signalId = signal.id;
       signal.tradeId = trade.id;
       signal.inPortfolio = true;

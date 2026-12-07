@@ -636,4 +636,20 @@ await check('9.2 Max-3 basket cap, 5-trade daily cap & +1.4R BE sync in alpha_ra
   assert.ok(sigSrc.includes('initRiskDist * 1.4'), 'SignalEngine must sync to +1.4R BE Lock');
 });
 
+await check('9.3 RSS Event Shield scopes non-systemic headlines to mentioned coins & cold-boot warmup precedes signal fill', () => {
+  const ne = new NewsContextEngine();
+  ne.activeShockEvents = [{
+    id: 'RSS-0-test',
+    title: '🚨 BREAKING: SOL protocol exploit investigated',
+    riskLevel: 'High',
+    isSevereCrash: true,
+    affectedAssets: ['SOL']
+  }];
+  assert.equal(ne.getOverallEventRisk('SOL', 'Crypto').isShieldTriggered, true, 'Mentioned coin SOL must be shielded');
+  assert.equal(ne.getOverallEventRisk('FIL', 'Crypto').isShieldTriggered, false, 'Unrelated coin FIL must NOT be globally frozen');
+
+  const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
+  assert.ok(appSrc.includes('ensureAssetInitialized(a)'), 'app.js must warm cold SIGNAL_ACTIVE altcoin prices before fill loop');
+});
+
 console.log(`\n=== AUDIT SUMMARY: ${passed} checks passed ===`);

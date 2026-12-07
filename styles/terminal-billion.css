@@ -7909,15 +7909,15 @@ html, body {
 
 .modal-window,
 .modal-card {
-  background: rgba(10, 14, 26, 0.96) !important;
-  backdrop-filter: blur(36px) saturate(190%) !important;
-  -webkit-backdrop-filter: blur(36px) saturate(190%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.14) !important;
-  box-shadow: 0 32px 90px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.18) !important;
-  border-radius: 22px !important;
+  background: rgba(11, 15, 24, 0.97) !important;
+  backdrop-filter: blur(20px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(160%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+  border-radius: 18px !important;
   position: relative !important;
   overflow: hidden !important;
-  animation: modalSlideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  animation: modalSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) !important;
 }
 
 @keyframes modalSlideUp {
@@ -7933,7 +7933,7 @@ html, body {
   left: 0 !important;
   right: 0 !important;
   height: 1px !important;
-  background: linear-gradient(90deg, transparent 0%, rgba(6, 182, 212, 0.5) 50%, transparent 100%) !important;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.18) 50%, transparent 100%) !important;
   pointer-events: none !important;
 }
 
@@ -8853,12 +8853,12 @@ html, body {
     height: auto !important;
     padding: 4px !important;
     margin: 0 !important;
-    background: rgba(10, 16, 30, 0.92) !important;
-    border: 1px solid rgba(255, 255, 255, 0.09) !important;
-    border-radius: 12px !important;
+    background: rgba(10, 14, 22, 0.96) !important;
+    border: 1px solid rgba(255, 255, 255, 0.07) !important;
+    border-radius: 10px !important;
     gap: 3px !important;
     z-index: 10 !important;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35) !important;
+    box-shadow: none !important;
     flex-shrink: 0 !important;
     overflow: hidden !important;
   }
@@ -8871,11 +8871,12 @@ html, body {
     align-items: center !important;
     justify-content: center !important;
     gap: 2px !important;
-    padding: 6px 2px !important;
+    padding: 7px 2px !important;
+    font-family: var(--font-body) !important;
     font-size: 0.64rem !important;
-    font-weight: 700 !important;
+    font-weight: 600 !important;
     line-height: 1.1 !important;
-    border-radius: 8px !important;
+    border-radius: 7px !important;
     color: #94a3b8 !important;
     white-space: nowrap !important;
     overflow: hidden !important;
@@ -8894,10 +8895,10 @@ html, body {
   }
 
   #view_terminal .mobile-nav-tabs .mobile-tab-btn.active {
-    background: rgba(6, 182, 212, 0.16) !important;
+    background: rgba(56, 189, 248, 0.12) !important;
     color: #38bdf8 !important;
-    border: 1px solid rgba(6, 182, 212, 0.35) !important;
-    box-shadow: 0 0 12px rgba(6, 182, 212, 0.18) !important;
+    border: 1px solid rgba(56, 189, 248, 0.28) !important;
+    box-shadow: none !important;
   }
 
   /* Single-panel mobile view — fits cleanly above bottom bar without 100vw overflow */
@@ -9643,18 +9644,19 @@ html, body {
     background: transparent !important;
     border: none !important;
     color: #64748b !important;
-    font-family: var(--font-mono) !important;
+    font-family: var(--font-body) !important;
     font-size: 0.65rem !important;
-    font-weight: 700 !important;
+    font-weight: 600 !important;
     cursor: pointer !important;
     flex: 1 !important;
+    min-height: 48px !important;
     height: 100% !important;
-    transition: all 0.2s ease !important;
+    transition: color 0.15s ease !important;
   }
 
   .saas-mobile-tab-btn i {
-    font-size: 1.35rem !important;
-    transition: transform 0.2s ease, color 0.2s ease !important;
+    font-size: 1.25rem !important;
+    transition: transform 0.15s ease, color 0.15s ease !important;
   }
 
   .saas-mobile-tab-btn.active {
@@ -9662,9 +9664,9 @@ html, body {
   }
 
   .saas-mobile-tab-btn.active i {
-    transform: translateY(-2px) !important;
+    transform: translateY(-1px) !important;
     color: var(--cyan) !important;
-    filter: drop-shadow(0 0 10px rgba(6, 182, 212, 0.6)) !important;
+    filter: none !important;
   }
 
   .saas-main-viewport {
@@ -9931,12 +9933,12 @@ html, body {
     display: grid !important;
     grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
     gap: 10px 8px !important;
-    background: linear-gradient(145deg, rgba(16, 24, 44, 0.75) 0%, rgba(10, 15, 29, 0.88) 100%) !important;
-    border: 1px solid rgba(255, 255, 255, 0.1) !important;
-    border-radius: 14px !important;
-    padding: 12px 12px !important;
+    background: rgba(11, 15, 24, 0.94) !important;
+    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+    border-radius: 12px !important;
+    padding: 12px !important;
     margin-bottom: 10px !important;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28) !important;
   }
 
   #view_positions .positions-detailed-table tbody tr[data-pos-id]:last-child {
@@ -10028,11 +10030,11 @@ html, body {
   #view_positions .positions-detailed-table tbody td:nth-child(5)::before,
   #view_positions .positions-detailed-table tbody td:nth-child(6)::before,
   #view_positions .positions-detailed-table tbody td:nth-child(7)::before {
-    font-family: var(--font-mono, 'JetBrains Mono', monospace) !important;
-    font-size: 0.58rem !important;
-    font-weight: 700 !important;
+    font-family: var(--font-body) !important;
+    font-size: 0.6rem !important;
+    font-weight: 600 !important;
     color: #64748b !important;
-    letter-spacing: 0.05em !important;
+    letter-spacing: 0.04em !important;
     text-transform: uppercase !important;
   }
 
@@ -11272,4 +11274,116 @@ textarea {
 
 .saas-nav-item.active {
   box-shadow: inset 2px 0 0 var(--cyan) !important;
+}
+
+/* ==========================================================================
+   PHASE 2: UNIVERSAL PHONE, TABLET & DESKTOP SAAS RESPONSIVE ENGINE
+   Smooth multi-device ergonomics, safe-area support, zero clipping,
+   anti-zoom mobile inputs (16px), and clean fluid grids.
+   ========================================================================== */
+.signals-cards-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)) !important;
+}
+
+.saas-view,
+#view_signals,
+#view_positions,
+#view_passbook,
+#view_settings,
+#view_copilot {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+@media (max-width: 1180px) and (min-width: 769px) {
+  #view_positions .positions-table-wrapper {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  .positions-stats-strip,
+  .passbook-audit-grid,
+  .signals-metrics-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (max-width: 900px) {
+  .saas-mobile-bottom-bar {
+    height: auto !important;
+    min-height: 60px !important;
+    padding: 4px 4px max(6px, env(safe-area-inset-bottom, 0px)) 4px !important;
+    background: rgba(8, 11, 18, 0.96) !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.07) !important;
+  }
+
+  .copilot-page-container {
+    padding: 12px 12px calc(80px + env(safe-area-inset-bottom, 0px)) 12px !important;
+    gap: 10px !important;
+  }
+
+  .copilot-chat-workspace {
+    min-height: 0 !important;
+    border-radius: 14px !important;
+  }
+
+  #view_positions .positions-page-container,
+  #view_passbook .passbook-page-container,
+  #view_signals .signals-page-container {
+    padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+}
+
+@media (max-width: 768px) {
+  /* Prevent Safari/Android auto-zoom on form input focus */
+  input[type="text"],
+  input[type="number"],
+  input[type="search"],
+  input[type="email"],
+  input[type="password"],
+  select:not(.cal-select),
+  select.settings-control-select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  /* Universal Modal Containment on Phones */
+  .modal-window,
+  .modal-card {
+    width: calc(100vw - 20px) !important;
+    max-width: calc(100vw - 20px) !important;
+    max-height: calc(100dvh - 24px) !important;
+    border-radius: 16px !important;
+    margin: 0 auto !important;
+  }
+
+  /* Comfortable Touch Targets (>= 40px) */
+  #view_positions .btn-desk-close-row,
+  #view_signals .signal-action-btn,
+  #signals_scan_all_btn,
+  #signals_clear_btn,
+  #signals_clear_all_btn,
+  #positions_page_new_trade_btn,
+  .btn-panic-close {
+    min-height: 40px !important;
+  }
+}
+
+@media (max-width: 390px) {
+  #view_signals .signal-levels-grid {
+    gap: 6px !important;
+  }
+
+  #view_signals .signal-level-box {
+    padding: 6px !important;
+  }
+
+  #view_signals .signal-level-val {
+    font-size: 0.76rem !important;
+  }
+
+  #view_positions .positions-detailed-table tbody tr[data-pos-id] {
+    gap: 8px 6px !important;
+    padding: 10px !important;
+  }
 }

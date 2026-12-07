@@ -876,15 +876,16 @@
     bottom: 0;
     left: 0;
     right: 0;
-    height: 60px;
-    background: rgba(11, 17, 33, 0.95);
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-    backdrop-filter: blur(20px);
+    min-height: 60px;
+    height: auto;
+    background: rgba(8, 11, 18, 0.96);
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     z-index: 1000;
     justify-content: space-around;
     align-items: center;
-    padding: 0 4px;
-    padding-bottom: env(safe-area-inset-bottom, 0);
+    padding: 4px 4px max(6px, env(safe-area-inset-bottom, 0px)) 4px;
   }
 
   .saas-mobile-tab-btn {
@@ -896,10 +897,12 @@
     background: transparent;
     border: none;
     color: #64748b;
+    font-family: var(--font-body);
     font-size: 0.65rem;
-    font-weight: 700;
+    font-weight: 600;
     cursor: pointer;
     flex: 1;
+    min-height: 48px;
     height: 100%;
     transition: color 0.15s ease;
   }

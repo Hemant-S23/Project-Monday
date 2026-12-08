@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "start": "node monday-daemon.js",
     "daemon": "node monday-daemon.js",
-    "test": "node scratch/test_clean_shield.js"
+    "test": "node scripts/deep_monday_system_audit.js"
   },
   "keywords": [
     "trading",

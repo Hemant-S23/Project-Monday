@@ -1617,6 +1617,24 @@ export class TerminalUI {
       });
     }
 
+    const settingsRiskSelect = document.getElementById('settings_risk_per_trade');
+    if (settingsRiskSelect) {
+      settingsRiskSelect.addEventListener('change', (e) => {
+        const pct = Math.max(1, parseFloat(e.target.value) || 1);
+        const mappedMargin = Math.round(pct * 20);
+        const app = (typeof window !== 'undefined') ? (window.__AI_COPILOT_APP__ || window.mondayApp) : null;
+        const baseSettings = (app && typeof app.getAutoPilotSettings === 'function')
+          ? app.getAutoPilotSettings()
+          : (this._autoPilotSettings || { marginUSD: 20, leverage: 20, maxTrades: 2, minConfluence: 75, minRR: 2.0, eventShieldEnabled: true });
+        const nextSettings = { ...baseSettings, marginUSD: mappedMargin };
+        this._autoPilotSettings = nextSettings;
+        if (this.callbacks.onSaveAutoPilotSettings) {
+          this.callbacks.onSaveAutoPilotSettings(nextSettings);
+        }
+        this.showToast('⚙️ Risk Budget Updated', `Margin per trade set to ${this.formatMoney(mappedMargin, { decimals: 0 })} (${pct.toFixed(1)}% base equity).`, 'success');
+      });
+    }
+
     // Passbook Calendar & Statement Period Picker Handlers
     const periodTriggerBtn = document.getElementById('passbook_period_picker_btn');
     if (periodTriggerBtn) {
@@ -1857,13 +1875,17 @@ export class TerminalUI {
     const populateForm = (s) => {
       if (inputMargin) inputMargin.value = s.marginUSD || 20;
       if (selectLeverage) selectLeverage.value = String(s.leverage || 20);
-      if (selectMaxTrades) selectMaxTrades.value = String(s.maxTrades || 2);
+      if (selectMaxTrades) {
+        const rawMax = Number(s.maxTrades) || 2;
+        const matchedMax = [1, 2, 5, 10].includes(rawMax) ? rawMax : 2;
+        selectMaxTrades.value = String(matchedMax);
+      }
       if (inputConfluence) {
         inputConfluence.value = String(s.minConfluence || 75);
         if (labelConfluence) labelConfluence.textContent = `${inputConfluence.value}%`;
         if (badgeConfluence) badgeConfluence.textContent = `≥ ${inputConfluence.value}% Grade ${inputConfluence.value >= 85 ? 'A+' : inputConfluence.value >= 75 ? 'A' : 'B'}`;
       }
-      if (selectMinRR) selectMinRR.value = Number(s.minRR || 3.0).toFixed(1);
+      if (selectMinRR) selectMinRR.value = Number(s.minRR || 2.0).toFixed(1);
       if (switchEventShield) switchEventShield.checked = s.eventShieldEnabled !== false;
     };
 
@@ -1923,7 +1945,7 @@ export class TerminalUI {
     if (btnApplyRecommended) {
       btnApplyRecommended.addEventListener('click', () => {
         populateForm(RECOMMENDED_SETTINGS);
-        this.showToast('⭐ MONDAY Preset Applied', `${this.formatMoney(20, { decimals: 0 })} Margin @ 20x, Max 2 Trades, 75% Conf, 1:3.0 RR, Event Shield ON`, 'success');
+        this.showToast('⭐ MONDAY Preset Applied', `${this.formatMoney(20, { decimals: 0 })} Margin @ 20x, Max 2 Trades, 75% Conf, 1:2.0 RR, Event Shield ON`, 'success');
       });
     }
 
@@ -1941,7 +1963,7 @@ export class TerminalUI {
         const leverage = parseInt(selectLeverage?.value || '20', 10);
         const maxTrades = parseInt(selectMaxTrades?.value || '2', 10);
         const minConfluence = parseInt(inputConfluence?.value || '75', 10);
-        const minRR = parseFloat(selectMinRR?.value || '3.0');
+        const minRR = parseFloat(selectMinRR?.value || '2.0');
         const eventShieldEnabled = !!switchEventShield?.checked;
 
         const newSettings = {
@@ -5673,7 +5695,7 @@ export class TerminalUI {
             else if (net >= -50) levelClass = 'pnl-loss-2';
             else levelClass = 'pnl-loss-3';
           } else {
-            levelClass = 'pnl-win-1';
+            levelClass = 'level-0';
           }
 
           tooltip = `${formattedDate}: ${dayData.count} trade${dayData.count === 1 ? '' : 's'} (${this.formatMoney(net, { signed: true })})`;
@@ -5877,18 +5899,21 @@ export class TerminalUI {
       cumulativeTimeline.push(+runningEq.toFixed(2));
     });
 
-    // Fallback sample timeline if empty
+    // Flat baseline when 0 closed trades exist (never fabricate positive sample stats)
     if (cumulativeTimeline.length <= 1) {
-      cumulativeTimeline = [0, 45, 120, 95, 210, 257.37, totalYearPnl || 301.82];
+      cumulativeTimeline = [0, 0];
     }
 
-    const tradeWinRate = (totalWinTrades + totalLossTrades) > 0
+    const hasResolved = (totalWinTrades + totalLossTrades) > 0;
+    const tradeWinRate = hasResolved
       ? ((totalWinTrades / (totalWinTrades + totalLossTrades)) * 100).toFixed(1)
-      : (activeDays > 0 ? ((winDays / activeDays) * 100).toFixed(1) : '66.7');
+      : '0.0';
 
-    const pf = grossLossSum > 0 ? (grossWinSum / grossLossSum).toFixed(2) : (grossWinSum > 0 ? '99.9' : '3.42');
-    const avgWin = totalWinTrades > 0 ? (grossWinSum / totalWinTrades).toFixed(2) : '41.65';
-    const avgLoss = totalLossTrades > 0 ? (grossLossSum / totalLossTrades).toFixed(2) : '12.35';
+    const pf = hasResolved
+      ? (grossLossSum > 0 ? (grossWinSum / grossLossSum).toFixed(2) : (grossWinSum > 0 ? '99.9' : '0.00'))
+      : '0.00';
+    const avgWin = totalWinTrades > 0 ? (grossWinSum / totalWinTrades).toFixed(2) : '0.00';
+    const avgLoss = totalLossTrades > 0 ? (grossLossSum / totalLossTrades).toFixed(2) : '0.00';
 
     if (radarWinRateEl) radarWinRateEl.textContent = `${Math.round(Number(tradeWinRate))}%`;
     if (radarPfEl) {
@@ -6200,6 +6225,12 @@ export class TerminalUI {
     const autopilotToggle = document.getElementById('settings_autopilot_toggle');
     if (autopilotToggle) {
       autopilotToggle.checked = !!this.autoPilotEnabled;
+    }
+    const settingsRiskSelect = document.getElementById('settings_risk_per_trade');
+    if (settingsRiskSelect) {
+      const margin = Number(this._autoPilotSettings?.marginUSD || 20);
+      const pct = margin >= 90 ? '5' : margin >= 55 ? '3' : margin >= 35 ? '2' : '1';
+      settingsRiskSelect.value = pct;
     }
   }
 

@@ -8,7 +8,7 @@
 import { StrategyEngine } from '../js/engine/strategyEngine.js';
 import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
 import { formatLevelPrice, isStablecoinAsset, MAX_CONCURRENT_SIGNALS } from '../js/engine/signalEngine.js';
-import { toEpochMs, computeBtcImpulseDirection, evaluateBreakevenPromotion } from '../js/engine/marketStateEngine.js';
+import { toEpochMs, computeBtcImpulseDirection, evaluateBreakevenPromotion, isStrongBtcMacro } from '../js/engine/marketStateEngine.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im56dm5qZm9ndnd2Z2pnYnFxc3h5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE2Mjc2NTAsImV4cCI6MjEwNzIwMzY1MH0._1SPrzenFcZOB7pM0FsO0Nc82DUmTJP74LWGZp6b7wU';
@@ -127,7 +127,7 @@ async function runDaemon() {
   if (btc1HCandles && btc1HCandles.length >= 20) {
     const btcHtf = strategyEngine.calculateHTFTrend(btc1HCandles);
     btcMacroDirection = btcHtf.direction;
-    btcMacroStrong = !btcHtf.isChop && (btcHtf.adx || 0) >= 22;
+    btcMacroStrong = isStrongBtcMacro(btcHtf);
     btcImpulseDir = computeBtcImpulseDirection(btc1HCandles);
   }
 

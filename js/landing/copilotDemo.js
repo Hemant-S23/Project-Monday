@@ -11,7 +11,7 @@ export class CopilotDemoController {
   constructor() {
     this.currentScenario = 'setup';
     this.currentLang = 'hi-IN';
-    this.liveBtc = 77140.0;
+    this.liveBtc = 47000.0;
 
     this.scenarios = {
       setup: {

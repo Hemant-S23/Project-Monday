@@ -19,10 +19,9 @@ export class SandboxController {
 
     // Anchor asset rates (instantly updated by LiveMarketsFeed)
     this.assetData = {
-      BTC: { name: 'BTC/USD Perpetual', price: 77140.00, currency: '$', entry: 77140.00, sl: 76640.00, tp: 78640.00, rr: 3.0 },
-      ETH: { name: 'ETH/USD Perpetual', price: 2240.00, currency: '$', entry: 2240.00, sl: 2215.00, tp: 2315.00, rr: 3.0 },
-      SOL: { name: 'SOL/USD Perpetual', price: 95.50, currency: '$', entry: 95.50, sl: 94.00, tp: 100.00, rr: 3.0 },
-      SOL: { name: 'SOL 50 Futures (CRYPTO)', price: 25120.40, currency: '$', entry: 25120.00, sl: 24980.00, tp: 25540.00, rr: 3.0 }
+      BTC: { name: 'BTC/USD Perpetual', price: 47000.00, currency: '$', entry: 47000.00, sl: 46530.00, tp: 48410.00, rr: 3.0 },
+      ETH: { name: 'ETH/USD Perpetual', price: 1465.00, currency: '$', entry: 1465.00, sl: 1448.00, tp: 1516.00, rr: 3.0 },
+      SOL: { name: 'SOL/USD Perpetual', price: 61.80, currency: '$', entry: 61.80, sl: 61.10, tp: 63.90, rr: 3.0 }
     };
 
     // Realistic Multi-State Scenarios
@@ -56,16 +55,6 @@ export class SandboxController {
         stepStatuses: [false, false, false, false, false, false, false, true],
         toast: { title: 'SOL Order Blocked!', message: 'Counter-trend trade mathematically rejected by 1H Hard EMA Gate.', type: 'risk' },
         voice: (d) => `Alert! SOL par trade mathematically block kar diya gaya hai. 1H Trend bearish hai aur counter-trend long lena strictly prohibited hai. Capital safe hai!`
-      },
-      SOL: {
-        type: 'SOL_AUTO',
-        openFinalScore: 68,
-        openGrade: 'GRADE B+ (SELECTIVE)',
-        openStateBadgeHtml: '<span class="ai-pulse-dot" style="background: var(--cyan); box-shadow: 0 0 8px var(--cyan);"></span> GRADE B+ SETUP (WAIT FOR VOL)',
-        openStateBadgeClass: 'glass-pill text-cyan text-micro',
-        openStepStatuses: [true, true, false, true, true, false, false, true],
-        openVoice: (d) => `SOL futures setup Grade B positive zone me hai. Pullback complete hai lekin volume surge breakout pending hai. Caution ke sath execute karo!`,
-        closedVoice: () => `Bhai, CRYPTO Indian Stock Market abhi closed hai. Mon to Fri 09:15 baje market khulte hi live confluence scan activate hoga. Abhi Crypto desk (BTC, ETH, SOL) 24/7 active live hai!`
       }
     };
 

@@ -24,7 +24,8 @@ import {
   getEffectiveMaxTrades,
   evaluateBreakevenPromotion,
   canOpenCorrelatedPosition,
-  evaluateLiveEntryFillGuard
+  evaluateLiveEntryFillGuard,
+  isStrongBtcMacro
 } from '../js/engine/marketStateEngine.js';
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co').trim();
@@ -397,7 +398,7 @@ async function main() {
     newsEngine.fetchBreakingNewsFeed().catch(() => {})
   ]);
   const btcHtf = btc1HData?.candles?.length >= 20 ? strategyEngine.calculateHTFTrend(btc1HData.candles) : null;
-  const btcMacroStrong = !!(btcHtf && !btcHtf.isChop && (btcHtf.adx || 0) >= 24);
+  const btcMacroStrong = isStrongBtcMacro(btcHtf);
   const btcMacroDir = btcHtf?.direction || null;
 
   const activeSignals = await fetchJson(

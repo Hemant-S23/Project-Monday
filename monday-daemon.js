@@ -59,7 +59,7 @@ import { StrategyEngine } from './js/engine/strategyEngine.js';
 import { NewsContextEngine } from './js/engine/newsContextEngine.js';
 import { PaperTrader } from './js/paperTrading/paperTrader.js';
 import { DerivativesEngine } from './js/engine/derivativesEngine.js';
-import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution, computeRiskSyncedSizing, computeDailyDrawdownStatus, computeBtcImpulseDirection, getEffectiveMaxTrades, evaluateBreakevenPromotion, canOpenCorrelatedPosition, evaluateLiveEntryFillGuard } from './js/engine/marketStateEngine.js';
+import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution, computeRiskSyncedSizing, computeDailyDrawdownStatus, computeBtcImpulseDirection, getEffectiveMaxTrades, evaluateBreakevenPromotion, canOpenCorrelatedPosition, evaluateLiveEntryFillGuard, isStrongBtcMacro } from './js/engine/marketStateEngine.js';
 
 // Supabase Configuration
 const SUPABASE_URL = 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
@@ -704,7 +704,7 @@ class MondayAutoPilotDaemon {
           if (btc1H.length >= 20) {
             const btcHtf = this.strategyEngine.calculateHTFTrend(btc1H);
             btcMacroDirection = btcHtf.direction;
-            btcMacroStrong = !btcHtf.isChop && (btcHtf.adx || 0) >= 22;
+            btcMacroStrong = isStrongBtcMacro(btcHtf);
           }
         }
       }

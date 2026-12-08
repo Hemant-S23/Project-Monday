@@ -108,7 +108,7 @@
     }
   }
   </script>
-  <script type="module" crossorigin src="/assets/terminal-C2sWZ1AO.js"></script>
+  <script type="module" crossorigin src="/assets/terminal-3dW5LrkZ.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/authManager-CvhyyjMZ.js">
   <link rel="modulepreload" crossorigin href="/assets/cursorGlow-rTn_5kUq.js">
   <link rel="modulepreload" crossorigin href="/assets/supabaseConfig-D6mQf38Z.js">
@@ -1961,10 +1961,10 @@
                 <span class="settings-field-desc">Maximum capital risked on any individual position setup.</span>
               </div>
               <select id="settings_risk_per_trade" class="cal-select settings-control-select">
-                <option value="1">1.0% ($20 / trade)</option>
-                <option value="2" selected>2.0% ($40 / trade)</option>
-                <option value="3">3.0% ($60 / trade)</option>
-                <option value="5">5.0% ($100 / trade)</option>
+                <option value="1" selected>1.0% ($20 Margin)</option>
+                <option value="2">2.0% ($40 Margin)</option>
+                <option value="3">3.0% ($60 Margin)</option>
+                <option value="5">5.0% ($100 Margin)</option>
               </select>
             </div>
             <div class="settings-field-row">
@@ -2336,13 +2336,10 @@
                 </label>
               </div>
               <select id="select_autopilot_maxtrades" class="settings-select">
-                <option value="2" selected>2 Trades (Conservative)</option>
-                <option value="5">5 Trades (Moderate)</option>
-                <option value="10">10 Trades (Active Basket)</option>
-                <option value="30">30 Trades (Multi-Asset Diversified)</option>
-                <option value="50">50 Trades (Portfolio Scale)</option>
-                <option value="70">70 Trades (High-Capacity Swarm)</option>
-                <option value="100">100 Trades (Institutional Max)</option>
+                <option value="1">1 Trade (Ultra-Focused)</option>
+                <option value="2" selected>2 Trades (Institutional Max - Recommended)</option>
+                <option value="5">5 Trades (Capped at 2 Crypto Concurrent)</option>
+                <option value="10">10 Trades (Capped at 2 Crypto Concurrent)</option>
               </select>
             </div>
 

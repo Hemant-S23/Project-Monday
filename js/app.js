@@ -11,7 +11,7 @@ import { ChartManager } from './ui/chartManager.js';
 import { TerminalUI } from './ui/terminalUI.js';
 import { AuthManager } from './auth/authManager.js';
 import { SignalEngine, classifyClosedSignalOutcome, isStablecoinAsset } from './engine/signalEngine.js';
-import { toEpochMs, computeRiskSyncedSizing, computeDailyDrawdownStatus, evaluateBtcCascadeShock, computeBtcImpulseDirection, getEffectiveMaxTrades, canOpenCorrelatedPosition, evaluateLiveEntryFillGuard } from './engine/marketStateEngine.js';
+import { toEpochMs, computeRiskSyncedSizing, computeDailyDrawdownStatus, evaluateBtcCascadeShock, computeBtcImpulseDirection, getEffectiveMaxTrades, canOpenCorrelatedPosition, evaluateLiveEntryFillGuard, isStrongBtcMacro } from './engine/marketStateEngine.js';
 
 /**
  * Main Application Orchestrator
@@ -240,11 +240,14 @@ class App {
         try {
           const cfg = window.MONDAY_SUPABASE_CONFIG;
           if (cfg && cfg.url && cfg.anonKey) {
+            const token = (this.authManager && typeof this.authManager.getAuthToken === 'function')
+              ? await this.authManager.getAuthToken()
+              : cfg.anonKey;
             await fetch(`${cfg.url}/rest/v1/paper_trades?status=in.(SIGNAL_EXPIRED,SIGNAL_INVALIDATED)`, {
               method: 'DELETE',
               headers: {
                 'apikey': cfg.anonKey,
-                'Authorization': `Bearer ${cfg.anonKey}`
+                'Authorization': `Bearer ${token}`
               }
             });
             console.log('[Signals Cloud Prune] Unfilled and expired signals deleted from Supabase Cloud. Wins preserved.');
@@ -1015,14 +1018,13 @@ class App {
       // 1. Authoritative Cloud-First Hydration for Open Positions
       // Discard all local ghost positions. Supabase Cloud is Single Source of Truth.
       const settings = this.getAutoPilotSettings ? this.getAutoPilotSettings() : {};
-      const maxAllowed = Number(settings.maxTrades) || 10;
       const prevOpenMap = new Map((this.paperTrader.openPositions || []).map(p => [String(p.id), p]));
       const liveHydratePrices = {};
       const newOpenPositions = [];
       const seenOpenAssets = new Set();
       const overflowOpenIdsToDelete = [];
 
-      // Keep newest OPEN positions up to maxAllowed; purge any older/duplicate OPEN backlog in Cloud
+      // Hydrate all legitimate OPEN positions without silently deleting valid positions if user tightens maxTrades
       const sortedOpenEntries = Array.from(cloudOpenMap.entries()).sort((a, b) => {
         const tA = new Date(a[1].created_at || 0).getTime();
         const tB = new Date(b[1].created_at || 0).getTime();
@@ -1036,7 +1038,7 @@ class App {
           overflowOpenIdsToDelete.push(ct.id);
           continue;
         }
-        if (!ct.asset || seenOpenAssets.has(ct.asset) || newOpenPositions.length >= maxAllowed) {
+        if (!ct.asset || seenOpenAssets.has(ct.asset)) {
           overflowOpenIdsToDelete.push(ct.id);
           continue;
         }
@@ -1307,82 +1309,85 @@ class App {
         // ⚡ Immediate Auto-Pilot Execution for Active Tradeable Signals
         if (this.autoPilotEnabled) {
           const settings = this.getAutoPilotSettings();
-          const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
+          const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 2);
+          const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 6);
           const adapter = this.getActiveAdapter();
 
-          // Warm live feed prices for uninitialized SIGNAL_ACTIVE coins immediately on boot
-          if (adapter && typeof adapter.ensureAssetInitialized === 'function' && this.paperTrader.openPositions.length < effectiveMax) {
-            const coldAssets = [];
-            for (const cs of cloudSignals) {
-              if (cs.status !== 'SIGNAL_ACTIVE' || !cs.asset || isStablecoinAsset(cs.asset)) continue;
-              const alreadyHave = this.paperTrader.openPositions.some(p => p.asset === cs.asset);
-              const hasLive = typeof adapter.hasLivePrice === 'function' && adapter.hasLivePrice(cs.asset);
-              if (!alreadyHave && !hasLive && !coldAssets.includes(cs.asset)) {
-                coldAssets.push(cs.asset);
+          if (!(dailyGuard.paused && settings.maxTrades < 900)) {
+            // Warm live feed prices for uninitialized SIGNAL_ACTIVE coins immediately on boot
+            if (adapter && typeof adapter.ensureAssetInitialized === 'function' && this.paperTrader.openPositions.length < effectiveMax) {
+              const coldAssets = [];
+              for (const cs of cloudSignals) {
+                if (cs.status !== 'SIGNAL_ACTIVE' || !cs.asset || isStablecoinAsset(cs.asset)) continue;
+                const alreadyHave = this.paperTrader.openPositions.some(p => p.asset === cs.asset);
+                const hasLive = typeof adapter.hasLivePrice === 'function' && adapter.hasLivePrice(cs.asset);
+                if (!alreadyHave && !hasLive && !coldAssets.includes(cs.asset)) {
+                  coldAssets.push(cs.asset);
+                }
+                if (coldAssets.length >= 4) break;
               }
-              if (coldAssets.length >= 4) break;
+              if (coldAssets.length > 0) {
+                await Promise.all(coldAssets.map(a => adapter.ensureAssetInitialized(a).catch(() => {})));
+              }
             }
-            if (coldAssets.length > 0) {
-              await Promise.all(coldAssets.map(a => adapter.ensureAssetInitialized(a).catch(() => {})));
-            }
-          }
 
-          for (const cs of cloudSignals) {
-            if (this.paperTrader.openPositions.length >= effectiveMax) break;
-            if (this._filledSignalIds && this._filledSignalIds.has(cs.id)) continue;
+            for (const cs of cloudSignals) {
+              if (this.paperTrader.openPositions.length >= effectiveMax) break;
+              if (this._filledSignalIds && this._filledSignalIds.has(cs.id)) continue;
 
-            let csMeta = {};
-            if (cs.strategy) { try { csMeta = JSON.parse(cs.strategy); } catch (e) {} }
-            if (csMeta.tradeId) continue;
+              let csMeta = {};
+              if (cs.strategy) { try { csMeta = JSON.parse(cs.strategy); } catch (e) {} }
+              if (csMeta.tradeId) continue;
 
-            const alreadyOpen = this.paperTrader.openPositions.some(p => p.asset === cs.asset || (p.signalId && p.signalId === cs.id));
-            const alreadyTradedSignal = (this.paperTrader.trades || []).some(t => t.signalId && t.signalId === cs.id);
-            if (alreadyTradedSignal) continue;
+              const alreadyOpen = this.paperTrader.openPositions.some(p => p.asset === cs.asset || (p.signalId && p.signalId === cs.id));
+              const alreadyTradedSignal = (this.paperTrader.trades || []).some(t => t.signalId && t.signalId === cs.id);
+              if (alreadyTradedSignal) continue;
 
-            const localSig = this.signalEngine?.signals?.find(s => s.id === cs.id);
-            if (localSig && (localSig.inPortfolio || localSig.tradeId)) continue;
+              const localSig = this.signalEngine?.signals?.find(s => s.id === cs.id);
+              if (localSig && (localSig.inPortfolio || localSig.tradeId)) continue;
 
-            const csDir = (cs.direction || 'LONG').toUpperCase();
-            if (this.isAssetOnCooldown(cs.asset, csDir)) continue;
-            if (this.isSetupExhausted(cs.asset, csDir, Number(cs.entry_price), Number(cs.target_price))) continue;
+              const csDir = (cs.direction || 'LONG').toUpperCase();
+              if (this.isAssetOnCooldown(cs.asset, csDir)) continue;
+              if (this.isSetupExhausted(cs.asset, csDir, Number(cs.entry_price), Number(cs.target_price))) continue;
 
-            // Block re-entry on same asset+direction for 15 minutes after a non-WIN exit (prevents open->cut->reopen loops)
-            const recentlyClosed = (this.paperTrader.trades || []).some(t =>
-              t.asset === cs.asset &&
-              (t.direction || '').toUpperCase() === csDir &&
-              t.result !== 'WIN' &&
-              (Date.now() - (t.closedAt || 0)) < 15 * 60 * 1000
-            );
-            if (recentlyClosed) continue;
+              // Block re-entry on same asset+direction for 15 minutes after a non-WIN exit
+              const recentlyClosed = (this.paperTrader.trades || []).some(t =>
+                t.asset === cs.asset &&
+                (t.direction || '').toUpperCase() === csDir &&
+                t.result !== 'WIN' &&
+                (Date.now() - (t.closedAt || 0)) < 15 * 60 * 1000
+              );
+              if (recentlyClosed) continue;
 
-            if (cs.status === 'SIGNAL_ACTIVE' && !alreadyOpen) {
-              const hasLive = adapter && (typeof adapter.hasLivePrice !== 'function' || adapter.hasLivePrice(cs.asset));
-              const curP = hasLive ? Number(adapter.getCurrentPrice(cs.asset) || 0) : 0;
-              if (!curP || curP <= 0) continue;
+              if (cs.status === 'SIGNAL_ACTIVE' && !alreadyOpen) {
+                const hasLive = adapter && (typeof adapter.hasLivePrice !== 'function' || adapter.hasLivePrice(cs.asset));
+                const curP = hasLive ? Number(adapter.getCurrentPrice(cs.asset) || 0) : 0;
+                if (!curP || curP <= 0) continue;
 
-              // Anti-Chasing & Honest Fill Guard: never chase after >12% toward TP or R:R < 1.75
-              const origEntry = Number(cs.entry_price);
-              const slP = Number(cs.stop_loss);
-              const tpP = Number(cs.target_price);
-              const fillGuard = evaluateLiveEntryFillGuard({
-                direction: csDir,
-                limitEntry: origEntry,
-                currentPrice: curP,
-                stopLoss: slP,
-                target: tpP,
-                minRR: settings.minRR
-              });
-              if (!fillGuard.allowed) continue;
+                // Anti-Chasing & Honest Fill Guard: never chase after >12% toward TP or R:R < 1.75
+                const origEntry = Number(cs.entry_price);
+                const slP = Number(cs.stop_loss);
+                const tpP = Number(cs.target_price);
+                const fillGuard = evaluateLiveEntryFillGuard({
+                  direction: csDir,
+                  limitEntry: origEntry,
+                  currentPrice: curP,
+                  stopLoss: slP,
+                  target: tpP,
+                  minRR: settings.minRR
+                });
+                if (!fillGuard.allowed) continue;
 
-              await this.handleAutoPilotSignalFill({
-                id: cs.id,
-                asset: cs.asset,
-                direction: cs.direction,
-                entryPrice: origEntry,
-                stopLossPrice: slP,
-                takeProfitPrice: tpP,
-                riskReward: fillGuard.remRR
-              });
+                await this.handleAutoPilotSignalFill({
+                  id: cs.id,
+                  asset: cs.asset,
+                  direction: cs.direction,
+                  entryPrice: origEntry,
+                  stopLossPrice: slP,
+                  takeProfitPrice: tpP,
+                  riskReward: fillGuard.remRR
+                });
+              }
             }
           }
         }
@@ -1602,7 +1607,9 @@ class App {
       const btcCachedEval = this.strategyEngine?.lastEvaluations?.get('BTC');
       if (btcCachedEval?.htfTrend) {
         btcMacroDirection = btcCachedEval.htfTrend.direction;
-        btcMacroStrong = !btcCachedEval.htfTrend.isChop && (btcCachedEval.htfTrend.adx || 0) >= 22;
+        btcMacroStrong = isStrongBtcMacro(btcCachedEval.htfTrend);
+        this._btcMacroStrong = btcMacroStrong;
+        this._btcMacroCheckedAt = Date.now();
       }
       try {
         const btc1H = await adapter.getHistoricalCandles('BTC', '1H');
@@ -1611,9 +1618,18 @@ class App {
           if (!btcMacroDirection && btc1H.length >= 20) {
             const btcHtf = this.strategyEngine.calculateHTFTrend(btc1H);
             btcMacroDirection = btcHtf.direction;
-            btcMacroStrong = !btcHtf.isChop && (btcHtf.adx || 0) >= 22;
+            btcMacroStrong = isStrongBtcMacro(btcHtf);
+            this._btcMacroStrong = btcMacroStrong;
+            this._btcMacroCheckedAt = Date.now();
           }
         }
+      } catch (e) {}
+    } else {
+      // Cache BTC macro regime when BTC itself is evaluated
+      try {
+        const btcHtfSelf = this.strategyEngine.calculateHTFTrend(candles1H);
+        this._btcMacroStrong = isStrongBtcMacro(btcHtfSelf);
+        this._btcMacroCheckedAt = Date.now();
       } catch (e) {}
     }
 
@@ -2261,11 +2277,23 @@ class App {
     }
     const sigDir = (signal.direction || 'LONG').toUpperCase();
 
+    // Refresh BTC strong-macro status if unknown or >5m stale regardless of active screen asset
+    if (!this._btcMacroCheckedAt || (Date.now() - this._btcMacroCheckedAt) > 300000) {
+      try {
+        const btcAdapter = this.getActiveAdapter();
+        const btc1H = btcAdapter?.getHistoricalCandles ? await btcAdapter.getHistoricalCandles('BTC', '1H') : null;
+        if (btc1H && btc1H.length >= 20 && this.strategyEngine) {
+          this._btcMacroStrong = isStrongBtcMacro(this.strategyEngine.calculateHTFTrend(btc1H));
+          this._btcMacroCheckedAt = Date.now();
+        }
+      } catch (e) {}
+    }
+
     // 1 & 2. Basket Cap, Asset Lock & Correlation Beta Guard
     const corrCheck = canOpenCorrelatedPosition(this.paperTrader.openPositions, signal.asset, sigDir, {
       configuredMax: settings.maxTrades,
       basketCap: 2,
-      btcMacroStrong: !!(this.lastKnownState?.targetAsset === 'BTC' && !this.lastKnownState?.htfTrend?.isChop && (this.lastKnownState?.htfTrend?.adx || 0) >= 24)
+      btcMacroStrong: !!this._btcMacroStrong
     });
     if (!corrCheck.allowed) {
       console.warn(`[Auto-Pilot Fill] Blocked ${signal.asset} ${sigDir}: ${corrCheck.reason}`);
@@ -3102,6 +3130,10 @@ class App {
   async resetAccount() {
     this.paperTrader.resetAccount(true);
     this.riskEngine.setAccountBalance(2000);
+    if (this._filledSignalIds) this._filledSignalIds.clear();
+    if (this.assetCooldowns) this.assetCooldowns.clear();
+    if (this.exhaustedSetups) this.exhaustedSetups.clear();
+    if (this._pendingClosedTrades) this._pendingClosedTrades.clear();
 
     // Forcefully wipe all trade and position keys from localStorage across all user profiles
     try {
@@ -3160,7 +3192,7 @@ class App {
             method: 'PATCH',
             headers: {
               'apikey': cfg.anonKey,
-              'Authorization': `Bearer ${cfg.anonKey}`,
+              'Authorization': `Bearer ${token}`,
               'Content-Type': 'application/json'
             },
             body: JSON.stringify({

@@ -77,10 +77,10 @@
         <i class="ph-bold ph-globe-hemisphere-east"></i> DUAL-MARKET TELEMETRY
       </div>
       <h1 class="text-display-hero">
-        Global Web3 & <span class="text-gradient-institutional">Indian Equities Universe</span>
+        Global Web3 & <span class="text-gradient-institutional">Crypto Perpetuals Universe</span>
       </h1>
       <p class="text-body-lg text-mid" style="margin-top: var(--space-2);">
-        High-speed real-time ticker stream connecting native Coinbase perpetuals across Bitcoin, Ethereum, Solana, and 100+ altcoins.
+        High-speed real-time ticker stream connecting native Coinbase perpetuals across Bitcoin, Ethereum, Solana, and top liquid altcoins.
       </p>
     </section>
 
@@ -90,15 +90,14 @@
       <!-- Market Switcher Segment -->
       <div class="segmented-control">
         <button type="button" class="segment-btn active" id="tab_market_all">All Instruments</button>
-        <button type="button" class="segment-btn" id="tab_market_crypto">Crypto Universe</button>
-        <button type="button" class="segment-btn" id="tab_market_india">Indian Equities & F&O</button>
-        <button type="button" class="segment-btn" id="tab_market_ipo">Mega IPOs</button>
+        <button type="button" class="segment-btn" id="tab_market_crypto">Majors (L1)</button>
+        <button type="button" class="segment-btn" id="tab_market_alts">Altcoins</button>
       </div>
 
       <!-- Real-Time Ticker Search Input -->
       <div style="position: relative; min-width: 280px; flex: 1; max-width: 420px;">
         <i class="ph ph-magnifying-glass" style="position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--cyan);"></i>
-        <input type="text" id="market_search_input" class="glass-input" placeholder="Search ticker (e.g. BTC, HYUNDAI, SWIGGY)..." style="width: 100%; padding: 10px 14px 10px 38px; border-radius: var(--radius-full); background: rgba(0,0,0,0.5); border: 1px solid var(--glass-border); color: var(--text-hi); outline: none;">
+        <input type="text" id="market_search_input" class="glass-input" placeholder="Search ticker (e.g. BTC, ETH, SOL, DOGE)..." style="width: 100%; padding: 10px 14px 10px 38px; border-radius: var(--radius-full); background: rgba(0,0,0,0.5); border: 1px solid var(--glass-border); color: var(--text-hi); outline: none;">
       </div>
     </div>
 
@@ -332,17 +331,69 @@
       applyFilter('crypto', searchInput.value);
     });
 
-    document.getElementById('tab_market_india').addEventListener('click', (e) => {
+    document.getElementById('tab_market_alts').addEventListener('click', (e) => {
       setActiveTab(e.target);
-      currentCategory = 'india';
-      applyFilter('india', searchInput.value);
+      currentCategory = 'alts';
+      applyFilter('alts', searchInput.value);
     });
 
-    document.getElementById('tab_market_ipo').addEventListener('click', (e) => {
-      setActiveTab(e.target);
-      currentCategory = 'ipo';
-      applyFilter('ipo', searchInput.value);
-    });
+    function formatMarketPrice(price) {
+      if (price >= 100) return `$${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      if (price >= 1) return `$${price.toFixed(2)}`;
+      return `$${price.toFixed(4)}`;
+    }
+
+    const openMap = new Map();
+    function renderMarketCardPrice(sym, price, open24h) {
+      const card = cards.find(c => c.getAttribute('data-symbol') === sym);
+      if (!card || !price || isNaN(price)) return;
+      const tickerEl = card.querySelector('.num-ticker');
+      const chgEl = tickerEl?.nextElementSibling;
+      if (tickerEl) tickerEl.textContent = formatMarketPrice(price);
+      if (open24h && open24h > 0) openMap.set(sym, open24h);
+      const refOpen = openMap.get(sym);
+      if (chgEl && refOpen > 0) {
+        const pct = ((price - refOpen) / refOpen) * 100;
+        const sign = pct >= 0 ? '+' : '';
+        chgEl.textContent = `${sign}${pct.toFixed(2)}% 24h`;
+        chgEl.className = `text-xs ${pct >= 0 ? 'text-profit' : 'text-risk'}`;
+      }
+    }
+
+    const syms = cards.map(c => c.getAttribute('data-symbol')).filter(Boolean);
+    Promise.all(syms.map(async (sym) => {
+      try {
+        const [tRes, sRes] = await Promise.all([
+          fetch(`https://api.exchange.coinbase.com/products/${sym}-USD/ticker`),
+          fetch(`https://api.exchange.coinbase.com/products/${sym}-USD/stats`)
+        ]);
+        if (tRes.ok) {
+          const tData = await tRes.json();
+          const sData = sRes.ok ? await sRes.json() : null;
+          renderMarketCardPrice(sym, parseFloat(tData.price), sData ? parseFloat(sData.open) : 0);
+        }
+      } catch (e) {}
+    }));
+
+    try {
+      const ws = new WebSocket('wss://ws-feed.exchange.coinbase.com');
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          type: 'subscribe',
+          product_ids: syms.map(s => `${s}-USD`),
+          channels: ['ticker']
+        }));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const d = JSON.parse(ev.data);
+          if (d?.type === 'ticker' && d.product_id && d.price) {
+            const sym = d.product_id.replace('-USD', '');
+            renderMarketCardPrice(sym, parseFloat(d.price), parseFloat(d.open_24h || 0));
+          }
+        } catch (e) {}
+      };
+    } catch (e) {}
 
     function setActiveTab(target) {
       document.querySelectorAll('.segment-btn').forEach(b => b.classList.remove('active'));

@@ -345,6 +345,13 @@ export function evaluateBtcCascadeShock(btcCandles5M) {
 }
 
 /**
+ * Canonical BTC strong macro trend classifier (shared identically across browser & all daemons).
+ */
+export function isStrongBtcMacro(htfTrend, minAdx = 24) {
+  return !!(htfTrend && !htfTrend.isChop && (Number(htfTrend.adx) || 0) >= minAdx);
+}
+
+/**
  * Computes fast 1H BTC directional impulse (4h change + EMA12/26 alignment) so V-reversals
  * block counter-trend altcoin traps even while lagging 1H EMA50/200 still reads UNCLEAR.
  */

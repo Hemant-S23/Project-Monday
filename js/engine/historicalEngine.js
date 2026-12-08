@@ -119,9 +119,7 @@ export class HistoricalContextEngine {
     if (calculatedVolatility === 'HIGH' || volatilityParam === 'EXTREME') {
       patternId = 'REGIME_HIGH_VOL_PULLBACK';
       patternName = 'Pullback during Macro Volatility Spike';
-      explanation = isIndia
-        ? `Elevated India VIX & ATR expansion (${atrPct.toFixed(2)}%). Wider intraday spreads detected; disciplined stop placement recommended.`
-        : `Large ATR expansion (${atrPct.toFixed(2)}%) preceding setup. Elevated slippage and wider wicks increase stop-out risk prior to expansion.`;
+      explanation = `Large ATR expansion (${atrPct.toFixed(2)}%) preceding setup. Elevated slippage and wider wicks increase stop-out risk prior to expansion.`;
       contextTag = 'Weak';
       baseWinRate = 42.5;
       baseRR = 2.15;

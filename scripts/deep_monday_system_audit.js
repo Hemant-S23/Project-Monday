@@ -36,7 +36,8 @@ import {
   getEffectiveMaxTrades,
   evaluateBreakevenPromotion,
   canOpenCorrelatedPosition,
-  evaluateLiveEntryFillGuard
+  evaluateLiveEntryFillGuard,
+  isStrongBtcMacro
 } from '../js/engine/marketStateEngine.js';
 import { PaperTrader } from '../js/paperTrading/paperTrader.js';
 import { CryptoAdapter } from '../js/adapters/cryptoAdapter.js';
@@ -730,6 +731,30 @@ await check('9.5 Correlation beta lock, zero premature STRUCTURAL_INVALIDATION &
   });
   const htf = se.calculateHTFTrend(rollingOver1H);
   assert.notEqual(htf.direction, 'BULLISH', 'Rolling-over asset with falling EMAs must NEVER trigger BULLISH LONG signals');
+});
+
+await check('9.6 Cloud parity, safe reset JWT, honest zero-state Passbook & Markets live feed', () => {
+  assert.equal(isStrongBtcMacro({ isChop: false, adx: 24 }), true);
+  assert.equal(isStrongBtcMacro({ isChop: false, adx: 22 }), false);
+  assert.equal(isStrongBtcMacro({ isChop: true, adx: 30 }), false);
+
+  const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
+  assert.equal(appSrc.includes('newOpenPositions.length >= maxAllowed'), false, 'Cloud hydration must not delete valid open positions');
+  assert.ok(appSrc.includes('getEffectiveMaxTrades(settings.maxTrades, 2)'), 'Cloud boot signal loop must cap at 2');
+  assert.equal(appSrc.includes("'Authorization': `Bearer ${cfg.anonKey}`"), false, 'resetAccount cloud PATCH must use user JWT token');
+
+  const uiSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/ui/terminalUI.js'), 'utf8');
+  assert.equal(uiSrc.includes('cumulativeTimeline = [0, 45, 120'), false, 'Empty Passbook must not display fabricated positive curve');
+  assert.ok(uiSrc.includes("document.getElementById('settings_risk_per_trade')"), 'settings_risk_per_trade dropdown must be wired to margin settings');
+
+  const sandboxSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/landing/sandbox.js'), 'utf8');
+  assert.equal(sandboxSrc.includes('25120.40'), false, 'Duplicate Nifty/SOL mock price must be gone');
+
+  const riskSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/engine/riskEngine.js'), 'utf8');
+  assert.ok(riskSrc.includes('rrRatio >= 2.0'), 'RiskEngine must align with 1:2.0 R:R institutional standard');
+
+  const marketsHtml = fs.readFileSync(path.join(ROOT_DIR, 'pages/markets.html'), 'utf8');
+  assert.ok(marketsHtml.includes('wss://ws-feed.exchange.coinbase.com'), 'Markets page must stream real-time Coinbase WebSocket tickers');
 });
 
 console.log(`\n=== AUDIT SUMMARY: ${passed} checks passed ===`);

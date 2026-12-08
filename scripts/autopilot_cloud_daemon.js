@@ -12,6 +12,7 @@
  */
 
 import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
+import { StrategyEngine } from '../js/engine/strategyEngine.js';
 import { isStablecoinAsset, classifyClosedSignalOutcome } from '../js/engine/signalEngine.js';
 import {
   toEpochMs,
@@ -20,7 +21,10 @@ import {
   assertPriceWithinCandle,
   computeRiskSyncedSizing,
   computeDailyDrawdownStatus,
-  getEffectiveMaxTrades
+  getEffectiveMaxTrades,
+  evaluateBreakevenPromotion,
+  canOpenCorrelatedPosition,
+  evaluateLiveEntryFillGuard
 } from '../js/engine/marketStateEngine.js';
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co').trim();
@@ -45,15 +49,15 @@ async function fetchJson(url, opts = {}) {
   try { return JSON.parse(txt); } catch (e) { return null; }
 }
 
-async function getLivePriceAnd5MCandles(asset) {
-  // Primary: Coinbase public spot candles (5M = 300s)
+async function getLivePriceAnd5MCandles(asset, granularity = 300, limit = 12) {
+  // Primary: Coinbase public spot candles
   try {
-    const cbRes = await fetch(`https://api.exchange.coinbase.com/products/${asset}-USD/candles?granularity=300`);
+    const cbRes = await fetch(`https://api.exchange.coinbase.com/products/${asset}-USD/candles?granularity=${granularity}`);
     if (cbRes.ok) {
       const raw = await cbRes.json();
       if (Array.isArray(raw) && raw.length > 0) {
         // Coinbase returns [time, low, high, open, close, volume] newest first
-        const candles = raw.slice(0, 12).reverse().map(c => normalizeCandle({
+        const candles = raw.slice(0, limit).reverse().map(c => normalizeCandle({
           time: c[0] * 1000,
           low: Number(c[1]),
           high: Number(c[2]),
@@ -218,20 +222,21 @@ async function main() {
         exitTimestampMs = toEpochMs(c.time);
         break;
       }
-      if (!breakEvenLocked && initRiskDist > 0 && entry > 0) {
-        const beTriggerDist = initRiskDist * 1.4;
-        const reachedBeTrigger = isLong ? (c.high >= entry + beTriggerDist) : (c.low <= entry - beTriggerDist);
-        if (reachedBeTrigger) {
-          const beRaw = isLong ? (entry * 1.0025) : (entry * 0.9975);
-          const beLevel = entry >= 1000 ? +beRaw.toFixed(2) : (entry >= 1 ? +beRaw.toFixed(4) : +beRaw.toFixed(6));
-          const tightens = isLong ? (beLevel > sl && beLevel < tp) : (beLevel < sl && beLevel > tp);
-          if (tightens) {
-            meta.initialStopLoss = initSl;
-            meta.breakEvenLocked = true;
-            sl = beLevel;
-            breakEvenLocked = true;
-            beUpdated = true;
-          }
+      if (!breakEvenLocked && initSl > 0 && entry > 0) {
+        const beEval = evaluateBreakevenPromotion({
+          entryPrice: entry,
+          initialStopLoss: initSl,
+          currentStopLoss: sl,
+          targetPrice: tp,
+          direction: pos.direction,
+          highOrPrice: isLong ? c.high : c.low
+        });
+        if (beEval.promoted) {
+          meta.initialStopLoss = initSl;
+          meta.breakEvenLocked = true;
+          sl = beEval.level;
+          breakEvenLocked = true;
+          beUpdated = true;
         }
       }
     }
@@ -249,20 +254,21 @@ async function main() {
         exitReason = 'TAKE_PROFIT';
         exitCandle = market.latestCandle;
         exitTimestampMs = Date.now();
-      } else if (!breakEvenLocked && initRiskDist > 0 && entry > 0) {
-        const beTriggerDist = initRiskDist * 1.4;
-        const reachedBeTrigger = isLong ? (market.price >= entry + beTriggerDist) : (market.price <= entry - beTriggerDist);
-        if (reachedBeTrigger) {
-          const beRaw = isLong ? (entry * 1.0025) : (entry * 0.9975);
-          const beLevel = entry >= 1000 ? +beRaw.toFixed(2) : (entry >= 1 ? +beRaw.toFixed(4) : +beRaw.toFixed(6));
-          const tightens = isLong ? (beLevel > sl && beLevel < tp) : (beLevel < sl && beLevel > tp);
-          if (tightens) {
-            meta.initialStopLoss = initSl;
-            meta.breakEvenLocked = true;
-            sl = beLevel;
-            breakEvenLocked = true;
-            beUpdated = true;
-          }
+      } else if (!breakEvenLocked && initSl > 0 && entry > 0) {
+        const beEval = evaluateBreakevenPromotion({
+          entryPrice: entry,
+          initialStopLoss: initSl,
+          currentStopLoss: sl,
+          targetPrice: tp,
+          direction: pos.direction,
+          highOrPrice: market.price
+        });
+        if (beEval.promoted) {
+          meta.initialStopLoss = initSl;
+          meta.breakEvenLocked = true;
+          sl = beEval.level;
+          breakEvenLocked = true;
+          beUpdated = true;
         }
       }
     }
@@ -372,20 +378,27 @@ async function main() {
   }
 
   // 4. Evaluate SIGNAL_ACTIVE rows for new Auto-Pilot entries
-  const dailyGuard = computeDailyDrawdownStatus(closedTrades, Date.now(), -2.5, 8);
+  const dailyGuard = computeDailyDrawdownStatus(closedTrades, Date.now(), -2.0, 6);
   if (dailyGuard.paused) {
     console.log(`[Cloud Auto-Pilot] Capital Protection Pause: ${dailyGuard.reason}`);
     return;
   }
 
-  const effectiveMaxTrades = getEffectiveMaxTrades(settings.maxTrades, 3);
+  const effectiveMaxTrades = getEffectiveMaxTrades(settings.maxTrades, 2);
   if (stillOpen.length >= effectiveMaxTrades) {
     console.log(`[Cloud Auto-Pilot] Max ${effectiveMaxTrades} trades open (${stillOpen.length}). No new entries.`);
     return;
   }
 
   const newsEngine = new NewsContextEngine();
-  await newsEngine.fetchBreakingNewsFeed().catch(() => {});
+  const strategyEngine = new StrategyEngine();
+  const [btc1HData] = await Promise.all([
+    getLivePriceAnd5MCandles('BTC', 3600, 60).catch(() => null),
+    newsEngine.fetchBreakingNewsFeed().catch(() => {})
+  ]);
+  const btcHtf = btc1HData?.candles?.length >= 20 ? strategyEngine.calculateHTFTrend(btc1HData.candles) : null;
+  const btcMacroStrong = !!(btcHtf && !btcHtf.isChop && (btcHtf.adx || 0) >= 24);
+  const btcMacroDir = btcHtf?.direction || null;
 
   const activeSignals = await fetchJson(
     `${SUPABASE_URL}/rest/v1/paper_trades?status=eq.SIGNAL_ACTIVE&order=created_at.desc&limit=40`,
@@ -409,8 +422,23 @@ async function main() {
     if (sigMeta.tradeId || sigMeta.breakEvenLocked) continue;
 
     const dir = (sig.direction || 'LONG').toUpperCase();
-    const alreadyOpenAsset = stillOpen.some(p => p.asset === sig.asset);
-    if (alreadyOpenAsset) continue;
+    // Block altcoin setups fighting strong BTC macro direction
+    if (sig.asset !== 'BTC' && btcMacroStrong && btcMacroDir && btcMacroDir !== 'UNCLEAR') {
+      const expectedDir = btcMacroDir === 'BULLISH' ? 'LONG' : 'SHORT';
+      if (dir !== expectedDir) continue;
+    }
+
+    const corrCheck = canOpenCorrelatedPosition(stillOpen, sig.asset, dir, {
+      configuredMax: settings.maxTrades,
+      basketCap: 2,
+      btcMacroStrong
+    });
+    if (!corrCheck.allowed) {
+      if (corrCheck.reason === 'CORRELATED_BETA_LOCK') {
+        console.log(`[Cloud Auto-Pilot] Skipping ${sig.asset} ${dir}: Correlation Beta Lock (${corrCheck.sameDirCount}/${corrCheck.sameDirLimit} same-direction open).`);
+      }
+      continue;
+    }
 
     // 15-min post-loss cooldown on same asset+direction
     const recentlyLost = closedTrades.some(t => {
@@ -440,19 +468,16 @@ async function main() {
     const origEntry = Number(sig.entry_price);
     const sl = Number(sig.stop_loss);
     const tp = Number(sig.target_price);
-    const isLong = dir === 'LONG';
-    const inZone = isLong ? (curPrice > sl && curPrice < tp) : (curPrice < sl && curPrice > tp);
-    if (!inZone) continue;
-
-    // Anti-Chasing & Honest Fill Guard: block stale signal fills if price already moved >35% toward TP or R:R < 1.5
-    const totalRun = Math.abs(tp - origEntry);
-    const chasedDist = isLong ? Math.max(0, curPrice - origEntry) : Math.max(0, origEntry - curPrice);
-    const chasedPct = totalRun > 0 ? (chasedDist / totalRun) : 1;
-    const remRisk = Math.abs(curPrice - sl);
-    const remReward = Math.abs(tp - curPrice);
-    const remRR = remRisk > 0 ? +(remReward / remRisk).toFixed(2) : 0;
-    const minFillRR = Math.max(1.35, +((Number(settings.minRR) || 2.0) - 0.65).toFixed(2));
-    if (chasedPct > 0.25 || remRR < minFillRR) continue;
+    const fillGuard = evaluateLiveEntryFillGuard({
+      direction: dir,
+      limitEntry: origEntry,
+      currentPrice: curPrice,
+      stopLoss: sl,
+      target: tp,
+      minRR: settings.minRR
+    });
+    if (!fillGuard.allowed) continue;
+    const remRR = fillGuard.remRR;
 
     const entry = curPrice;
     const now = Date.now();

@@ -94,22 +94,22 @@ export class StrategyEngine {
     let rsiAligned = false;
     let rsiStatus = 'NEUTRAL';
     if (isBullish) {
-      if (rsi1H >= 38 && rsi1H <= 75 && rsi5M >= 38) {
+      if (rsi1H >= 42 && rsi1H <= 70 && rsi5M >= 42) {
         rsiAligned = true;
         rsiStatus = `Bullish Momentum (1H RSI: ${rsi1H}, 5M RSI: ${rsi5M})`;
-      } else if (rsi1H > 75) {
-        rsiStatus = `Overbought Warning (1H RSI: ${rsi1H} > 75)`;
+      } else if (rsi1H > 70) {
+        rsiStatus = `Overbought Exhaustion Warning (1H RSI: ${rsi1H} > 70)`;
       } else {
-        rsiStatus = `Subdued Momentum (1H RSI: ${rsi1H})`;
+        rsiStatus = `Subdued Momentum (1H RSI: ${rsi1H}, 5M RSI: ${rsi5M})`;
       }
     } else {
-      if (rsi1H <= 62 && rsi1H >= 25 && rsi5M <= 62) {
+      if (rsi1H <= 58 && rsi1H >= 30 && rsi5M <= 58) {
         rsiAligned = true;
         rsiStatus = `Bearish Momentum (1H RSI: ${rsi1H}, 5M RSI: ${rsi5M})`;
-      } else if (rsi1H < 25) {
-        rsiStatus = `Oversold Warning (1H RSI: ${rsi1H} < 25)`;
+      } else if (rsi1H < 30) {
+        rsiStatus = `Oversold Exhaustion Warning (1H RSI: ${rsi1H} < 30)`;
       } else {
-        rsiStatus = `Subdued Momentum (1H RSI: ${rsi1H})`;
+        rsiStatus = `Subdued Momentum (1H RSI: ${rsi1H}, 5M RSI: ${rsi5M})`;
       }
     }
 
@@ -181,7 +181,7 @@ export class StrategyEngine {
     // --- ALGORITHMIC CONFLUENCE SCORE (0 - 100%) ---
     let confluenceScore = 0;
     if (htfTrend.direction !== 'UNCLEAR' && !htfTrend.isChop) confluenceScore += 20;
-    if (ltfStructure.inPullbackZone && ltfStructure.hasRange) confluenceScore += (ltfStructure.hasFvgOrOb ? 20 : 15);
+    if (ltfStructure.inPullbackZone && ltfStructure.hasRange) confluenceScore += (ltfStructure.hasFvgOrOb ? 20 : 12);
     if (ltfStructure.hasConfirmation) confluenceScore += 20;
     if (!levels.slTooWide && levels.isRealisticTarget && levels.rrRatio >= minRR) confluenceScore += 15;
     else if (!levels.slTooWide && levels.isRealisticTarget && levels.rrRatio >= Math.max(1.5, minRR - 0.5)) confluenceScore += 8;
@@ -204,7 +204,7 @@ export class StrategyEngine {
     else if (confluenceScore >= minConfluence) confluenceGrade = `GRADE A [THRESHOLD ≥ ${minConfluence}%]`;
     else if (confluenceScore >= 50) confluenceGrade = 'GRADE B [DEVELOPING]';
 
-    // State synthesis: Pure structural technical determination
+    // State synthesis: Require HTF trend + Pullback + Displacement Confirmation + RSI Momentum + Min R:R
     if (ltfStructure.isInvalidated) {
       state = 'CANCELLED';
       reasoning.push(`Setup invalidated: 5M structure broke key invalidation level ${formatPriceSmart(ltfStructure.invalidationLevel, currencySymbol)}.`);
@@ -213,6 +213,7 @@ export class StrategyEngine {
       ltfStructure.hasRange &&
       ltfStructure.inPullbackZone &&
       ltfStructure.hasConfirmation &&
+      rsiAligned &&
       !levels.slTooWide &&
       levels.isRealisticTarget &&
       levels.rrRatio >= minRR &&
@@ -301,18 +302,19 @@ export class StrategyEngine {
     // --- Institutional Chop & Trend Strength Gate (1H ADX + EMA Spread) ---
     const adx = this.calculateADX(candles, 14);
     const emaSpreadPct = lastClose > 0 ? +((Math.abs(emaFast - emaSlow) / lastClose) * 100).toFixed(2) : 0;
-    const isChop = (adx !== null && adx < 21) || (emaSpreadPct < 0.30 && (adx === null || adx < 24));
+    const isChop = (adx !== null && adx < 22) || (emaSpreadPct < 0.35 && (adx === null || adx < 25));
 
     // 🔒 INSTITUTIONAL MACRO REGIME SHIELD + CHOP BLOCK:
+    // Require genuine fast-vs-mid EMA alignment (never classify rolling-over EMA12 < EMA26 as BULLISH)
     if (isChop) {
       direction = 'UNCLEAR';
     } else if (above200EMA && confidence <= -3) {
       direction = 'UNCLEAR';
     } else if (below200EMA && confidence >= 3) {
       direction = 'UNCLEAR';
-    } else if (confidence >= 3) {
+    } else if (confidence >= 4 && emaFast > emaMid && lastClose > emaMid) {
       direction = 'BULLISH';
-    } else if (confidence <= -3) {
+    } else if (confidence <= -4 && emaFast < emaMid && lastClose < emaMid) {
       direction = 'BEARISH';
     }
 
@@ -438,13 +440,15 @@ export class StrategyEngine {
       const cRange = closedLast ? Math.max(0.00000001, closedLast.high - closedLast.low) : 1;
       const lowerWick = closedLast ? (Math.min(closedLast.open, closedLast.close) - closedLast.low) : 0;
       const body = closedLast ? (closedLast.close - closedLast.open) : 0;
+      const closeInUpperHalf = closedLast ? ((closedLast.close - closedLast.low) / cRange >= 0.55) : false;
       const hasConfirmation = !!(
         hasRange &&
         closedLast &&
         closedPrev &&
         body > 0 &&
-        (body >= atr5m * 0.22 || lowerWick >= cRange * 0.35) &&
-        closedLast.close >= closedPrev.close &&
+        closeInUpperHalf &&
+        (body >= atr5m * 0.38 || lowerWick >= cRange * 0.42) &&
+        closedLast.close > closedPrev.close &&
         currentPrice >= closedLast.low
       );
 
@@ -500,13 +504,15 @@ export class StrategyEngine {
       const cRange = closedLast ? Math.max(0.00000001, closedLast.high - closedLast.low) : 1;
       const upperWick = closedLast ? (closedLast.high - Math.max(closedLast.open, closedLast.close)) : 0;
       const body = closedLast ? (closedLast.open - closedLast.close) : 0;
+      const closeInLowerHalf = closedLast ? ((closedLast.high - closedLast.close) / cRange >= 0.55) : false;
       const hasConfirmation = !!(
         hasRange &&
         closedLast &&
         closedPrev &&
         body > 0 &&
-        (body >= atr5m * 0.22 || upperWick >= cRange * 0.35) &&
-        closedLast.close <= closedPrev.close &&
+        closeInLowerHalf &&
+        (body >= atr5m * 0.38 || upperWick >= cRange * 0.42) &&
+        closedLast.close < closedPrev.close &&
         currentPrice <= closedLast.high
       );
 

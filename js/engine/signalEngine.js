@@ -4,6 +4,8 @@
  * enforces dynamic validity windows, and autonomously manages order lifecycle.
  */
 
+import { evaluateBreakevenPromotion } from './marketStateEngine.js';
+
 export const MAX_CONCURRENT_SIGNALS = 6;
 
 export const STABLECOIN_ASSETS = new Set([
@@ -794,18 +796,19 @@ export class SignalEngine {
             }
 
             if (!sig.breakEvenLocked && initRiskDist > 0 && sig.entryPrice > 0) {
-              const beTriggerDist = initRiskDist * 1.4;
-              const reachedBeTrigger = isLong
-                ? (candle.high >= sig.entryPrice + beTriggerDist)
-                : (candle.low <= sig.entryPrice - beTriggerDist);
-              if (reachedBeTrigger) {
-                const beLevel = formatLevelPrice(isLong ? sig.entryPrice * 1.0025 : sig.entryPrice * 0.9975, sig.asset);
-                const tightens = isLong ? (beLevel > sig.stopLossPrice && beLevel < sig.takeProfitPrice) : (beLevel < sig.stopLossPrice && beLevel > sig.takeProfitPrice);
-                if (tightens) {
-                  sig.stopLossPrice = beLevel;
-                  sig.breakEvenLocked = true;
-                  hasChanged = true;
-                }
+              const beEval = evaluateBreakevenPromotion({
+                entryPrice: sig.entryPrice,
+                initialStopLoss: initSl,
+                currentStopLoss: sig.stopLossPrice,
+                targetPrice: sig.takeProfitPrice,
+                direction: sig.direction,
+                highOrPrice: isLong ? candle.high : candle.low
+              });
+              if (beEval.promoted) {
+                sig.initialStopLoss = initSl;
+                sig.stopLossPrice = beEval.level;
+                sig.breakEvenLocked = true;
+                hasChanged = true;
               }
             }
           }

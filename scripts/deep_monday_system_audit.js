@@ -33,7 +33,10 @@ import {
   computeDailyDrawdownStatus,
   evaluateBtcCascadeShock,
   computeBtcImpulseDirection,
-  getEffectiveMaxTrades
+  getEffectiveMaxTrades,
+  evaluateBreakevenPromotion,
+  canOpenCorrelatedPosition,
+  evaluateLiveEntryFillGuard
 } from '../js/engine/marketStateEngine.js';
 import { PaperTrader } from '../js/paperTrading/paperTrader.js';
 import { CryptoAdapter } from '../js/adapters/cryptoAdapter.js';
@@ -482,7 +485,7 @@ await check('8.1 computeRiskSyncedSizing keeps SL loss matched to 1R and prevent
   assert.equal(res.actualRiskUSD, 30, 'riskUSD must match true SL loss ($30)');
 });
 
-await check('8.2 +1.4R/+0.25% BE Lock gives winners breathing room & computeDailyDrawdownStatus halts red churn', () => {
+await check('8.2 +1.60R/+0.40R BE Lock gives winners breathing room & computeDailyDrawdownStatus halts red churn', () => {
   localStorage.clear();
   const pt = new PaperTrader(2000, 'audit-user');
   const openTs = Date.parse('2026-12-05T10:00:00.000Z');
@@ -505,17 +508,17 @@ await check('8.2 +1.4R/+0.25% BE Lock gives winners breathing room & computeDail
   });
   assert.ok(pos);
 
-  // Move +1.1R (50550): must NOT choke to BE prematurely!
-  applyLiveTickToCandles(btcCandles, 50550, openTs + 60_000, '5M');
-  pt.updateLivePositions({ BTC: 50550 }, openTs + 60_000);
-  assert.equal(pt.openPositions[0].breakEvenLocked, false, 'Trade at +1.1R must breathe without premature BE choke');
+  // Move +1.45R (50725): must NOT choke to BE prematurely!
+  applyLiveTickToCandles(btcCandles, 50725, openTs + 60_000, '5M');
+  pt.updateLivePositions({ BTC: 50725 }, openTs + 60_000);
+  assert.equal(pt.openPositions[0].breakEvenLocked, false, 'Trade at +1.45R must breathe without premature $3 scratch choke');
   assert.equal(pt.openPositions[0].stopLoss, 49500);
 
-  // Move +1.45R (50725): locks +0.25% profit-protect BE (50125) cleanly covering fees!
-  applyLiveTickToCandles(btcCandles, 50725, openTs + 120_000, '5M');
-  pt.updateLivePositions({ BTC: 50725 }, openTs + 120_000);
-  assert.equal(pt.openPositions[0].breakEvenLocked, true, 'Trade at +1.45R should lock profit-protect BE');
-  assert.equal(pt.openPositions[0].stopLoss, 50125);
+  // Move +1.65R (50825): locks +0.40R profit-protect BE (50200), eliminating $3 scratches!
+  applyLiveTickToCandles(btcCandles, 50825, openTs + 120_000, '5M');
+  pt.updateLivePositions({ BTC: 50825 }, openTs + 120_000);
+  assert.equal(pt.openPositions[0].breakEvenLocked, true, 'Trade at +1.65R should lock +0.40R profit-protect BE');
+  assert.equal(pt.openPositions[0].stopLoss, 50200);
 
   // Daily Drawdown Pause test
   const nowMs = Date.parse('2026-12-05T12:00:00.000Z');
@@ -617,27 +620,37 @@ await check('9.1 StrategyEngine enforces >=1.15% structural SL floor, >=2.2% tar
   assert.equal(bearRes.state, 'WAIT', 'Counter-BTC-impulse altcoin SHORT must be blocked as WAIT');
 });
 
-await check('9.2 Max-3 basket cap, 8-trade daily cap & +1.4R BE sync in alpha_radar_daemon + signalEngine', () => {
-  assert.equal(getEffectiveMaxTrades(10, 3), 3, 'Excessive 10-slot correlated basket must cap at 3');
-  assert.equal(getEffectiveMaxTrades(2, 3), 2, 'Smaller user preference (2) must be preserved');
+await check('9.2 Max-2 basket cap, 6-trade/-2.0R daily cap & shared +1.60R BE sync across daemons', () => {
+  assert.equal(getEffectiveMaxTrades(10), 2, 'Excessive 10-slot correlated basket must cap at 2 by default');
+  assert.equal(getEffectiveMaxTrades(1), 1, 'Smaller user preference (1) must be preserved');
 
   const nowMs = Date.parse('2026-12-07T08:00:00.000Z');
   const fiveTrades = Array.from({ length: 5 }, (_, i) => ({
     status: 'CLOSED', rMultiple: 0.4, pnlUSD: 10, closedAt: nowMs - (i + 1) * 600_000
   }));
-  assert.equal(computeDailyDrawdownStatus(fiveTrades, nowMs).paused, false, '5 closed winning/neutral trades must NOT freeze Auto-Pilot prematurely');
-  const eightTrades = Array.from({ length: 8 }, (_, i) => ({
+  assert.equal(computeDailyDrawdownStatus(fiveTrades, nowMs).paused, false, '5 closed winning trades must stay active');
+  const sixTrades = Array.from({ length: 6 }, (_, i) => ({
     status: 'CLOSED', rMultiple: 0.4, pnlUSD: 10, closedAt: nowMs - (i + 1) * 600_000
   }));
-  assert.equal(computeDailyDrawdownStatus(eightTrades, nowMs).paused, true, 'Default 8-trade daily cap must halt over-trading');
+  assert.equal(computeDailyDrawdownStatus(sixTrades, nowMs).paused, true, 'Default 6-trade daily cap must halt over-trading');
 
   const radarSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts/alpha_radar_daemon.js'), 'utf8');
-  assert.ok(radarSrc.includes('initRiskDist * 1.4'), 'alpha_radar_daemon must sync to +1.4R BE Lock');
-  assert.ok(radarSrc.includes('entryP * 1.0025'), 'alpha_radar_daemon must lock +0.25% profit-protect BE');
+  assert.ok(radarSrc.includes('evaluateBreakevenPromotion'), 'alpha_radar_daemon must use canonical +1.60R/+0.40R BE helper');
   assert.equal(radarSrc.includes('.slice(-3);'), false, 'alpha_radar_daemon must inspect all candles since signal issuance');
 
   const sigSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/engine/signalEngine.js'), 'utf8');
-  assert.ok(sigSrc.includes('initRiskDist * 1.4'), 'SignalEngine must sync to +1.4R BE Lock');
+  assert.ok(sigSrc.includes('evaluateBreakevenPromotion'), 'SignalEngine must use canonical +1.60R/+0.40R BE helper');
+
+  const beRes = evaluateBreakevenPromotion({
+    entryPrice: 100,
+    initialStopLoss: 98,
+    currentStopLoss: 98,
+    targetPrice: 104,
+    direction: 'LONG',
+    highOrPrice: 103.3 // +1.65R
+  });
+  assert.equal(beRes.promoted, true);
+  assert.equal(beRes.level, 100.8, 'BE lock must secure +0.40R ($100.80), never tiny $3 scratch');
 });
 
 await check('9.3 RSS Event Shield scopes non-systemic headlines to mentioned coins & cold-boot warmup precedes signal fill', () => {
@@ -656,24 +669,67 @@ await check('9.3 RSS Event Shield scopes non-systemic headlines to mentioned coi
   assert.ok(appSrc.includes('ensureAssetInitialized(a)'), 'app.js must warm cold SIGNAL_ACTIVE altcoin prices before fill loop');
 });
 
-await check('9.4 Live fill guard tolerates realistic 1-tick bounce on 1:2 signals in app.js & autopilot_cloud_daemon', () => {
+await check('9.4 Live fill guard tolerates realistic 1-tick bounce on 1:2 signals while blocking late chasing', () => {
   const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
   const cloudSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts/autopilot_cloud_daemon.js'), 'utf8');
-  const guardExpr = 'const minFillRR = Math.max(1.35, +((Number(settings.minRR) || 2.0) - 0.65).toFixed(2));';
+  assert.ok(appSrc.includes('evaluateLiveEntryFillGuard'), 'app.js must use shared evaluateLiveEntryFillGuard');
+  assert.ok(cloudSrc.includes('evaluateLiveEntryFillGuard'), 'autopilot_cloud_daemon.js must use shared evaluateLiveEntryFillGuard');
 
-  assert.ok(appSrc.includes(guardExpr), 'app.js handleAutoPilotSignalFill must relax live fill floor to minFillRR');
-  assert.ok(appSrc.includes('chasedPct > 0.25 || remRR < 1.35'), 'app.js cloud signal loop must align with minFillRR floor');
-  assert.ok(cloudSrc.includes(guardExpr), 'autopilot_cloud_daemon.js must relax live fill floor to minFillRR');
+  // Verify a +0.1% tick above entry on a BTC 1:2.03 blueprint passes (>= 1.75 RR, <= 12% chased)
+  const okFill = evaluateLiveEntryFillGuard({
+    direction: 'LONG',
+    limitEntry: 48014.2,
+    currentPrice: 48014.2 * 1.001,
+    stopLoss: 47468.3,
+    target: 49122.8,
+    minRR: 2.0
+  });
+  assert.equal(okFill.allowed, true, `Realistic +0.1% bounce must pass fill guard (remRR=${okFill.remRR})`);
 
-  // Verify a +0.1% tick above entry on a BTC 1:2.03 blueprint passes the fill guard
-  const origEntry = 48014.2;
-  const slP = 47468.3;
-  const tpP = 49122.8;
-  const curP = origEntry * 1.001;
-  const chasedPct = Math.max(0, curP - origEntry) / Math.abs(tpP - origEntry);
-  const remRR = Math.abs(tpP - curP) / Math.abs(curP - slP);
-  const minFillRR = Math.max(1.35, +(2.0 - 0.65).toFixed(2));
-  assert.equal(chasedPct > 0.25 || remRR < minFillRR, false, `Realistic +0.1% bounce must pass fill guard (remRR=${remRR.toFixed(2)})`);
+  // Verify chasing +0.45% (>12% of move, remRR ~1.4) is strictly rejected!
+  const chaseReject = evaluateLiveEntryFillGuard({
+    direction: 'LONG',
+    limitEntry: 48014.2,
+    currentPrice: 48014.2 * 1.0045,
+    stopLoss: 47468.3,
+    target: 49122.8,
+    minRR: 2.0
+  });
+  assert.equal(chaseReject.allowed, false, 'Late chased fill with decayed RR must be blocked');
+});
+
+await check('9.5 Correlation beta lock, zero premature STRUCTURAL_INVALIDATION & strict HTF/RSI gating', () => {
+  // Neutral BTC regime: allow 1st LONG, block 2nd correlated LONG, permit opposing SHORT
+  const openLong = [{ asset: 'ICP', direction: 'LONG' }];
+  assert.equal(
+    canOpenCorrelatedPosition(openLong, 'ADA', 'LONG', { configuredMax: 10, btcMacroStrong: false }).allowed,
+    false,
+    '2nd correlated LONG in neutral BTC must be blocked'
+  );
+  assert.equal(
+    canOpenCorrelatedPosition(openLong, 'ADA', 'LONG', { configuredMax: 10, btcMacroStrong: true }).allowed,
+    true,
+    'Strong BTC macro regime may hold max 2 aligned positions'
+  );
+  assert.equal(
+    canOpenCorrelatedPosition([...openLong, { asset: 'ADA', direction: 'LONG' }], 'PEPE', 'LONG', { configuredMax: 10, btcMacroStrong: true }).allowed,
+    false,
+    '3rd correlated LONG must ALWAYS be blocked'
+  );
+
+  // Premature STRUCTURAL_INVALIDATION chop-out must be removed from browser threat audit
+  const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
+  assert.equal(appSrc.includes("triggerReason = 'STRUCTURAL_INVALIDATION'"), false, 'Premature -0.65R 5M chop-out trigger must be removed');
+
+  // Rolling-over EMA12 < EMA26 must NOT be labeled BULLISH even above EMA200
+  const se = new StrategyEngine();
+  const baseMs = Date.parse('2026-12-08T00:00:00.000Z');
+  const rollingOver1H = Array.from({ length: 60 }, (_, i) => {
+    const p = i < 42 ? (100 + i * 0.5) : (121 - (i - 42) * 0.8);
+    return { time: baseMs + i * 3600_000, open: p + 0.2, high: p + 0.5, low: p - 0.5, close: p, volume: 1000 };
+  });
+  const htf = se.calculateHTFTrend(rollingOver1H);
+  assert.notEqual(htf.direction, 'BULLISH', 'Rolling-over asset with falling EMAs must NEVER trigger BULLISH LONG signals');
 });
 
 console.log(`\n=== AUDIT SUMMARY: ${passed} checks passed ===`);

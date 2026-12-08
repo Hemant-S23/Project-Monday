@@ -8,7 +8,7 @@
 import { StrategyEngine } from '../js/engine/strategyEngine.js';
 import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
 import { formatLevelPrice, isStablecoinAsset, MAX_CONCURRENT_SIGNALS } from '../js/engine/signalEngine.js';
-import { toEpochMs, computeBtcImpulseDirection } from '../js/engine/marketStateEngine.js';
+import { toEpochMs, computeBtcImpulseDirection, evaluateBreakevenPromotion } from '../js/engine/marketStateEngine.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im56dm5qZm9ndnd2Z2pnYnFxc3h5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE2Mjc2NTAsImV4cCI6MjEwNzIwMzY1MH0._1SPrzenFcZOB7pM0FsO0Nc82DUmTJP74LWGZp6b7wU';
@@ -209,8 +209,8 @@ async function runDaemon() {
             if (meta.breakEvenLocked) {
               sig.status = 'SIGNAL_BE_HIT';
               sig.result = 'BREAKEVEN';
-              sig.r_multiple = 0.1;
-              console.log(`[BREAKEVEN SAFE] ${asset} ${sig.direction} closed risk-free (+0.10R).`);
+              sig.r_multiple = 0.4;
+              console.log(`[BREAKEVEN SAFE] ${asset} ${sig.direction} closed with protected profit (+0.40R).`);
             } else {
               sig.status = 'SIGNAL_SL_HIT';
               sig.result = 'LOSS';
@@ -239,19 +239,21 @@ async function runDaemon() {
             updatedSignals.push(sig);
             console.log(`[EXPIRED] ${asset} ${sig.direction} archived after 6h chop.`);
           } else if (!meta.breakEvenLocked && initRiskDist > 0 && entryP > 0) {
-            const beTriggerDist = initRiskDist * 1.4;
-            const reachedBeTrigger = isLong ? (candleHigh >= entryP + beTriggerDist) : (candleLow <= entryP - beTriggerDist);
-            if (reachedBeTrigger) {
-              const bePrice = formatLevelPrice(isLong ? (entryP * 1.0025) : (entryP * 0.9975), asset);
-              const tightens = isLong ? (bePrice > slP && bePrice < tpP) : (bePrice < slP && bePrice > tpP);
-              if (tightens) {
-                meta.initialStopLoss = initSl;
-                meta.breakEvenLocked = true;
-                sig.stop_loss = bePrice;
-                sig.strategy = JSON.stringify(meta);
-                updatedSignals.push(sig);
-                console.log(`[BE LOCKED] ${asset} ${sig.direction} reached +1.4R — SL protected (+0.25%) at $${bePrice}.`);
-              }
+            const beEval = evaluateBreakevenPromotion({
+              entryPrice: entryP,
+              initialStopLoss: initSl,
+              currentStopLoss: slP,
+              targetPrice: tpP,
+              direction: sig.direction,
+              highOrPrice: isLong ? candleHigh : candleLow
+            });
+            if (beEval.promoted) {
+              meta.initialStopLoss = initSl;
+              meta.breakEvenLocked = true;
+              sig.stop_loss = beEval.level;
+              sig.strategy = JSON.stringify(meta);
+              updatedSignals.push(sig);
+              console.log(`[BE LOCKED] ${asset} ${sig.direction} reached +1.60R — SL protected (+0.40R) at $${beEval.level}.`);
             }
           }
         }
@@ -312,8 +314,8 @@ async function runDaemon() {
         const roundedReward = Math.abs(takeProfitPrice - entryPrice);
         const verifiedRR = roundedRisk > 0 ? +(roundedReward / roundedRisk).toFixed(2) : 0;
 
-        // Physical & post-rounding R:R sanity check
-        if (entryPrice > 0 && stopLossPrice > 0 && takeProfitPrice > 0 && entryPrice !== stopLossPrice && entryPrice !== takeProfitPrice && verifiedRR >= 1.5) {
+        // Physical & post-rounding R:R sanity check (never publish degraded <1.85R blueprints)
+        if (entryPrice > 0 && stopLossPrice > 0 && takeProfitPrice > 0 && entryPrice !== stopLossPrice && entryPrice !== takeProfitPrice && verifiedRR >= 1.85) {
           const sigId = `SIG-${asset}-${now}`;
           const validityMinutes = 45;
           const meta = {

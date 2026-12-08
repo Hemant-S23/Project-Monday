@@ -59,7 +59,7 @@ import { StrategyEngine } from './js/engine/strategyEngine.js';
 import { NewsContextEngine } from './js/engine/newsContextEngine.js';
 import { PaperTrader } from './js/paperTrading/paperTrader.js';
 import { DerivativesEngine } from './js/engine/derivativesEngine.js';
-import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution, computeRiskSyncedSizing, computeDailyDrawdownStatus, computeBtcImpulseDirection, getEffectiveMaxTrades } from './js/engine/marketStateEngine.js';
+import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution, computeRiskSyncedSizing, computeDailyDrawdownStatus, computeBtcImpulseDirection, getEffectiveMaxTrades, evaluateBreakevenPromotion, canOpenCorrelatedPosition, evaluateLiveEntryFillGuard } from './js/engine/marketStateEngine.js';
 
 // Supabase Configuration
 const SUPABASE_URL = 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
@@ -350,14 +350,20 @@ class MondayAutoPilotDaemon {
           // If Auto-Pilot is enabled and the desk holds 0 positions for this active tradeable signal,
           // verify that live price is still healthy between SL and TP, and execute the desk position!
           const settings = this.getAutoPilotSettings();
-          const alreadyOpen = this.paperTrader.openPositions.some(p => p.asset === sig.asset);
-          const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
-          if (!alreadyOpen && this.paperTrader.openPositions.length < effectiveMax && this.autoPilotEnabled !== false && settings.autoPilotEnabled !== false) {
-            const isInsideLevels = isLong ? (currentPrice > slP && currentPrice < tpP) : (currentPrice < slP && currentPrice > tpP);
-            const targetDistance = Math.abs(tpP - entryP);
-            const currentDistance = isLong ? (currentPrice - entryP) : (entryP - currentPrice);
-            const progressRatio = targetDistance > 0 ? (currentDistance / targetDistance) : 0;
-            if (isInsideLevels && progressRatio < 0.50) {
+          const corrCheck = canOpenCorrelatedPosition(this.paperTrader.openPositions, sig.asset, sig.direction, {
+            configuredMax: settings.maxTrades,
+            basketCap: 2
+          });
+          if (corrCheck.allowed && this.autoPilotEnabled !== false && settings.autoPilotEnabled !== false) {
+            const fillGuard = evaluateLiveEntryFillGuard({
+              direction: sig.direction,
+              limitEntry: entryP,
+              currentPrice,
+              stopLoss: slP,
+              target: tpP,
+              minRR: settings.minRR
+            });
+            if (fillGuard.allowed) {
               await this.executeSignalFillTrade(sig, currentPrice);
             }
           }
@@ -536,28 +542,23 @@ class MondayAutoPilotDaemon {
       pos.currentPrice = currentPrice;
       const isLong = (pos.direction || 'LONG').toUpperCase() === 'LONG';
 
-      // Institutional +1.4R Profit-Protect Breakeven Lock (+0.25% covers fees cleanly while letting winners hit TP)
+      // Institutional +1.60R Profit-Protect Breakeven Lock (+0.40R / min +0.40% prevents premature $3 scratches)
       const initSl = Number(pos.initialStopLoss || pos.stopLoss || 0);
-      const initRiskDist = initSl > 0 && pos.entry > 0 ? Math.abs(pos.entry - initSl) : 0;
-      if (!pos.breakEvenLocked && initRiskDist > 0 && pos.entry > 0) {
-        const beTriggerDist = initRiskDist * 1.4;
-        const reachedBeTrigger = isLong
-          ? (currentPrice >= pos.entry + beTriggerDist)
-          : (currentPrice <= pos.entry - beTriggerDist);
-        if (reachedBeTrigger) {
-          const beRaw = isLong ? (pos.entry * 1.0025) : (pos.entry * 0.9975);
-          const decimals = pos.entry >= 1000 ? 2 : (pos.entry >= 1 ? 4 : (pos.entry >= 0.01 ? 6 : 8));
-          const beLevel = +beRaw.toFixed(decimals);
-          const tightens = pos.target
-            ? (isLong ? (beLevel > pos.stopLoss && beLevel < pos.target) : (beLevel < pos.stopLoss && beLevel > pos.target))
-            : (isLong ? beLevel > pos.stopLoss : beLevel < pos.stopLoss);
-          if (tightens) {
-            pos.initialStopLoss = initSl;
-            pos.stopLoss = beLevel;
-            pos.breakEvenLocked = true;
-            this.log(`🛡️ [+1.4R BE LOCKED] ${pos.asset} SL moved to $${beLevel}`, 'INFO');
-            this.syncTradeToSupabase(pos).catch(() => {});
-          }
+      if (!pos.breakEvenLocked && initSl > 0 && pos.entry > 0) {
+        const beEval = evaluateBreakevenPromotion({
+          entryPrice: pos.entry,
+          initialStopLoss: initSl,
+          currentStopLoss: pos.stopLoss,
+          targetPrice: pos.target,
+          direction: pos.direction,
+          highOrPrice: currentPrice
+        });
+        if (beEval.promoted) {
+          pos.initialStopLoss = initSl;
+          pos.stopLoss = beEval.level;
+          pos.breakEvenLocked = true;
+          this.log(`🛡️ [+1.60R BE LOCKED] ${pos.asset} SL moved to $${beEval.level} (+0.40R Locked)`, 'INFO');
+          this.syncTradeToSupabase(pos).catch(() => {});
         }
       }
 
@@ -791,24 +792,22 @@ class MondayAutoPilotDaemon {
           this.log(`📡 [24/7 RADAR SIGNAL ISSUED] ${asset} ${newRadarSig.direction} Limit @ $${newRadarSig.entry_price} (SL: $${newRadarSig.stop_loss}, TP: $${newRadarSig.target_price}, Score: ${score}%)`, 'SIGNAL');
         }
 
-        // Enforce maximum concurrent active basket limit (e.g. 10 trades)
-        const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.5, 8);
+        // Enforce daily loss/churn guard & uncorrelated basket cap
+        const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 6);
       if (dailyGuard.paused && (settings.maxTrades || 5) < 900) {
         this.log(`🛡️ [Daily Capital Guard] ${dailyGuard.reason} — skipping new entries for today.`, 'INFO');
         return;
       }
 
-      const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
-      if (this.paperTrader.openPositions.length >= effectiveMax) {
-          return;
-        }
-
-        // Per-Asset Mutual Exclusion Lock: Never open multiple trades or opposing Long/Short on the same coin
-        const alreadyOpen = this.paperTrader.openPositions.some(p => p.asset === asset);
-        if (alreadyOpen) return;
+      const dir = strategyResult.direction || 'LONG';
+      const corrCheck = canOpenCorrelatedPosition(this.paperTrader.openPositions, asset, dir, {
+        configuredMax: settings.maxTrades,
+        basketCap: 2,
+        btcMacroStrong: !!(strategyResult?.externalTelemetry?.btcMacroStrong)
+      });
+      if (!corrCheck.allowed) return;
 
         // Zero-tolerance price check: Never enter if live price has already touched or breached SL or TP
-        const dir = strategyResult.direction || 'LONG';
         const levels = strategyResult.levels;
         if (dir === 'LONG' && (currentPrice >= levels.target || currentPrice <= levels.stopLoss)) return;
         if (dir === 'SHORT' && (currentPrice <= levels.target || currentPrice >= levels.stopLoss)) return;
@@ -844,31 +843,30 @@ class MondayAutoPilotDaemon {
     const settings = this.getAutoPilotSettings();
     if (settings.autoPilotEnabled === false || this.autoPilotEnabled === false) return;
 
-    // Enforce maximum concurrent active basket limit
-    const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
-    if (this.paperTrader.openPositions.length >= effectiveMax) {
-      this.log(`[Auto-Pilot Signal Fill] Max trades (${effectiveMax}) reached. Skipping ${sig.asset}.`, 'INFO');
+    const dir = sig.direction || 'LONG';
+    const corrCheck = canOpenCorrelatedPosition(this.paperTrader.openPositions, sig.asset, dir, {
+      configuredMax: settings.maxTrades,
+      basketCap: 2
+    });
+    if (!corrCheck.allowed) {
+      this.log(`[Auto-Pilot Signal Fill] Blocked ${sig.asset} ${dir}: ${corrCheck.reason}`, 'INFO');
       return;
     }
 
-    // Per-Asset Mutual Exclusion Lock
-    const alreadyOpen = this.paperTrader.openPositions.some(p => p.asset === sig.asset);
-    if (alreadyOpen) return;
-
-    const dir = sig.direction || 'LONG';
     if (!currentPrice || currentPrice <= 0) return;
     const stopLoss = Number(sig.stop_loss);
     const target = Number(sig.target_price);
-    // SSOT Fill Price: fill at actual live market tick inside active 5M candle, never rounded/stale sig.entry_price
+    const fillGuard = evaluateLiveEntryFillGuard({
+      direction: dir,
+      limitEntry: Number(sig.entry_price) || Number(currentPrice),
+      currentPrice,
+      stopLoss,
+      target,
+      minRR: settings.minRR
+    });
+    if (!fillGuard.allowed) return;
     const entry = Number(currentPrice);
-    const remRisk = Math.abs(entry - stopLoss);
-    const remReward = Math.abs(target - entry);
-    const rr = remRisk > 0 ? +(remReward / remRisk).toFixed(2) : 0;
-    if (rr < 1.5) return;
-
-    // Sanity check: ensure price has not breached SL or reached TP
-    if (dir === 'LONG' && (currentPrice <= stopLoss || currentPrice >= target)) return;
-    if (dir === 'SHORT' && (currentPrice >= stopLoss || currentPrice <= target)) return;
+    const rr = fillGuard.remRR;
 
     const lev = settings.leverage || 20;
     const balance = this.paperTrader.balance || 2000;

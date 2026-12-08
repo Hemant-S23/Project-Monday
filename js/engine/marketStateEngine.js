@@ -275,7 +275,7 @@ export function computeRiskSyncedSizing({ marginUSD = 20, leverage = 20, entryPr
  * Evaluates today's (IST UTC+05:30) closed trades to enforce a daily loss / churn pause
  * and prevent choppy sessions from bleeding brokerage fees and consecutive losses.
  */
-export function computeDailyDrawdownStatus(closedTrades = [], nowMs = Date.now(), maxDailyLossR = -2.5, maxDailyTrades = 8) {
+export function computeDailyDrawdownStatus(closedTrades = [], nowMs = Date.now(), maxDailyLossR = -2.0, maxDailyTrades = 6) {
   const IST_OFFSET_MS = 5.5 * 3600 * 1000;
   const todayIst = new Date(toEpochMs(nowMs) + IST_OFFSET_MS).toISOString().slice(0, 10);
   let dailyTradesCount = 0;
@@ -370,10 +370,133 @@ export function computeBtcImpulseDirection(btc1HCandles) {
 }
 
 /**
- * Caps correlated live basket exposure (max 3 concurrent crypto positions by default unless test override >= 900).
+ * Caps correlated live basket exposure (max 2 concurrent crypto positions by default unless test override >= 900).
  */
-export function getEffectiveMaxTrades(configuredMax = 2, basketCap = 3) {
+export function getEffectiveMaxTrades(configuredMax = 2, basketCap = 2) {
   const n = Math.max(1, parseInt(configuredMax, 10) || 2);
   if (n >= 900) return n;
   return Math.min(n, basketCap);
+}
+
+/**
+ * Evaluates whether a trade or signal qualifies for Profit-Protect Breakeven promotion.
+ * Waits until +1.60R (80% of a 1:2 move) and locks +0.40R (min +0.40%), eliminating $3 premature scratches.
+ */
+export function evaluateBreakevenPromotion({
+  entryPrice,
+  initialStopLoss,
+  currentStopLoss,
+  targetPrice = 0,
+  direction = 'LONG',
+  highOrPrice,
+  triggerR = 1.6,
+  lockR = 0.4,
+  minLockPct = 0.004
+} = {}) {
+  const entry = Number(entryPrice) || 0;
+  const initSl = Number(initialStopLoss || currentStopLoss) || 0;
+  const curSl = Number(currentStopLoss) || 0;
+  const tp = Number(targetPrice) || 0;
+  const priceCheck = Number(highOrPrice) || 0;
+  if (!(entry > 0) || !(initSl > 0) || !(priceCheck > 0)) {
+    return { promoted: false, level: curSl };
+  }
+
+  const initRiskDist = Math.abs(entry - initSl);
+  if (!(initRiskDist > 0)) return { promoted: false, level: curSl };
+
+  const isLong = String(direction).toUpperCase() === 'LONG';
+  const triggerDist = initRiskDist * triggerR;
+  const reachedTrigger = isLong
+    ? (priceCheck >= entry + triggerDist)
+    : (priceCheck <= entry - triggerDist);
+  if (!reachedTrigger) return { promoted: false, level: curSl };
+
+  const lockDist = Math.max(initRiskDist * lockR, entry * minLockPct);
+  const rawLevel = isLong ? (entry + lockDist) : (entry - lockDist);
+  const decimals = entry >= 1000 ? 2 : (entry >= 1 ? 4 : (entry >= 0.01 ? 6 : 8));
+  const beLevel = +rawLevel.toFixed(decimals);
+
+  const tightens = tp > 0
+    ? (isLong ? (beLevel > curSl && beLevel < tp) : (beLevel < curSl && beLevel > tp))
+    : (isLong ? beLevel > curSl : beLevel < curSl);
+
+  return tightens ? { promoted: true, level: beLevel } : { promoted: false, level: curSl };
+}
+
+/**
+ * Prevents stacking correlated same-direction crypto positions (which turns a single BTC dip into -3R loss).
+ * Permits at most 1 same-direction trade in choppy/neutral BTC regimes, and max 2 when BTC macro trend is strong.
+ */
+export function canOpenCorrelatedPosition(openPositions = [], proposedAsset, proposedDirection = 'LONG', options = {}) {
+  const list = Array.isArray(openPositions) ? openPositions : [];
+  const dir = String(proposedDirection || 'LONG').toUpperCase();
+  const configuredMax = options.configuredMax ?? 2;
+  const basketCap = options.basketCap ?? 2;
+  const effectiveMax = getEffectiveMaxTrades(configuredMax, basketCap);
+
+  if (effectiveMax < 900 && list.length >= effectiveMax) {
+    return { allowed: false, reason: 'MAX_BASKET_REACHED', effectiveMax };
+  }
+  if (proposedAsset && list.some(p => p && p.asset === proposedAsset)) {
+    return { allowed: false, reason: 'ASSET_ALREADY_OPEN', effectiveMax };
+  }
+
+  if (effectiveMax < 900) {
+    const sameDirLimit = options.btcMacroStrong ? Math.min(2, effectiveMax) : 1;
+    const sameDirCount = list.filter(p => p && String(p.direction || 'LONG').toUpperCase() === dir).length;
+    if (sameDirCount >= sameDirLimit) {
+      return {
+        allowed: false,
+        reason: 'CORRELATED_BETA_LOCK',
+        sameDirCount,
+        sameDirLimit,
+        effectiveMax
+      };
+    }
+  }
+
+  return { allowed: true, reason: null, effectiveMax };
+}
+
+/**
+ * Strict live entry fill & anti-chasing guard.
+ * Blocks entries after >12% of the target run has already occurred or if remaining R:R dropped below 1.75.
+ */
+export function evaluateLiveEntryFillGuard({
+  direction = 'LONG',
+  limitEntry,
+  currentPrice,
+  stopLoss,
+  target,
+  minRR = 2.0,
+  maxChasedPct = 0.12
+} = {}) {
+  const isLong = String(direction).toUpperCase() === 'LONG';
+  const orig = Number(limitEntry) || 0;
+  const cur = Number(currentPrice) || 0;
+  const sl = Number(stopLoss) || 0;
+  const tp = Number(target) || 0;
+  if (!(orig > 0) || !(cur > 0) || !(sl > 0) || !(tp > 0)) {
+    return { allowed: false, reason: 'INVALID_LEVELS', chasedPct: 1, remRR: 0, minFillRR: 1.75 };
+  }
+
+  const inZone = isLong ? (cur > sl && cur < tp) : (cur < sl && cur > tp);
+  if (!inZone) {
+    return { allowed: false, reason: 'OUT_OF_ZONE', chasedPct: 1, remRR: 0, minFillRR: 1.75 };
+  }
+
+  const totalRun = Math.abs(tp - orig);
+  const chasedDist = isLong ? Math.max(0, cur - orig) : Math.max(0, orig - cur);
+  const chasedPct = totalRun > 0 ? +(chasedDist / totalRun).toFixed(4) : 1;
+  const remRisk = Math.abs(cur - sl);
+  const remReward = Math.abs(tp - cur);
+  const remRR = remRisk > 0 ? +(remReward / remRisk).toFixed(2) : 0;
+  const minFillRR = Math.max(1.75, +((Number(minRR) || 2.0) - 0.25).toFixed(2));
+
+  if (chasedPct > maxChasedPct || remRR < minFillRR) {
+    return { allowed: false, reason: 'CHASE_OR_RR_DECAY', chasedPct, remRR, minFillRR };
+  }
+
+  return { allowed: true, reason: null, chasedPct, remRR, minFillRR };
 }

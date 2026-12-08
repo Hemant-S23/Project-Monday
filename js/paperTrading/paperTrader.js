@@ -3,7 +3,7 @@
  * Manages virtual account, active positions, automated journal recording,
  * and comprehensive performance analytics (Win Rate, Total R, Profit Factor, Drawdown).
  */
-import { toEpochMs, applyLiveTickToCandles, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution } from '../engine/marketStateEngine.js';
+import { toEpochMs, applyLiveTickToCandles, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution, evaluateBreakevenPromotion } from '../engine/marketStateEngine.js';
 
 // Delta Exchange Futures Fee Matrix (Standard Tier-1 Derivatives)
 export const DELTA_FEE_RATES = {
@@ -265,27 +265,22 @@ export class PaperTrader {
       pos.unrealizedR = Number(pos.riskUSD) > 0 ? +(grossPnl / pos.riskUSD).toFixed(2) : 0;
       pos.roePercent = Number(pos.marginUSD) > 0 ? +((grossPnl / pos.marginUSD) * 100).toFixed(1) : 0;
 
-      // 0. Institutional +1.4 Structural R Profit-Protect Breakeven Lock (+0.25% covers 0.10% fees while letting winners breathe to TP)
+      // 0. Institutional +1.60R Profit-Protect Breakeven Lock (+0.40R / min +0.40% eliminates premature $3 scratches)
       const initSl = Number(pos.initialStopLoss || pos.stopLoss || 0);
-      const initRiskDist = initSl > 0 ? Math.abs(pos.entry - initSl) : 0;
-      if (!pos.breakEvenLocked && initRiskDist > 0 && pos.entry > 0) {
-        const beTriggerDist = initRiskDist * 1.4;
-        const reachedBeTrigger = isLong
-          ? (livePrice >= pos.entry + beTriggerDist)
-          : (livePrice <= pos.entry - beTriggerDist);
-        if (reachedBeTrigger) {
-          const beRaw = isLong ? (pos.entry * 1.0025) : (pos.entry * 0.9975);
-          const decimals = pos.entry >= 1000 ? 2 : (pos.entry >= 1 ? 4 : (pos.entry >= 0.01 ? 6 : 8));
-          const beLevel = +beRaw.toFixed(decimals);
-          const tightensSL = pos.target
-            ? (isLong ? (beLevel > pos.stopLoss && beLevel < pos.target) : (beLevel < pos.stopLoss && beLevel > pos.target))
-            : (isLong ? beLevel > pos.stopLoss : beLevel < pos.stopLoss);
-          if (tightensSL) {
-            pos.initialStopLoss = initSl;
-            pos.stopLoss = beLevel;
-            pos.breakEvenLocked = true;
-            pos._justLockedBE = true;
-          }
+      if (!pos.breakEvenLocked && initSl > 0 && pos.entry > 0) {
+        const beEval = evaluateBreakevenPromotion({
+          entryPrice: pos.entry,
+          initialStopLoss: initSl,
+          currentStopLoss: pos.stopLoss,
+          targetPrice: pos.target,
+          direction: pos.direction,
+          highOrPrice: livePrice
+        });
+        if (beEval.promoted) {
+          pos.initialStopLoss = initSl;
+          pos.stopLoss = beEval.level;
+          pos.breakEvenLocked = true;
+          pos._justLockedBE = true;
         }
       }
 
@@ -629,24 +624,20 @@ export class PaperTrader {
               }
             }
 
-            // 3. After candle survives without SL, promote SL to +0.25% Profit-Protect BE if +1.4R structural reached
-            if (!pos.breakEvenLocked && initRiskDist > 0 && pos.entry > 0) {
-              const beTriggerDist = initRiskDist * 1.4;
-              const reachedBeTrigger = isLong
-                ? (candle.high >= pos.entry + beTriggerDist)
-                : (candle.low <= pos.entry - beTriggerDist);
-              if (reachedBeTrigger) {
-                const beRaw = isLong ? (pos.entry * 1.0025) : (pos.entry * 0.9975);
-                const decimals = pos.entry >= 1000 ? 2 : (pos.entry >= 1 ? 4 : (pos.entry >= 0.01 ? 6 : 8));
-                const beLevel = +beRaw.toFixed(decimals);
-                const tightens = pos.target
-                  ? (isLong ? (beLevel > pos.stopLoss && beLevel < pos.target) : (beLevel < pos.stopLoss && beLevel > pos.target))
-                  : (isLong ? beLevel > pos.stopLoss : beLevel < pos.stopLoss);
-                if (tightens) {
-                  pos.initialStopLoss = initSl;
-                  pos.stopLoss = beLevel;
-                  pos.breakEvenLocked = true;
-                }
+            // 3. After candle survives without SL, promote SL to +0.40R Profit-Protect BE if +1.60R reached
+            if (!pos.breakEvenLocked && initSl > 0 && pos.entry > 0) {
+              const beEval = evaluateBreakevenPromotion({
+                entryPrice: pos.entry,
+                initialStopLoss: initSl,
+                currentStopLoss: pos.stopLoss,
+                targetPrice: pos.target,
+                direction: pos.direction,
+                highOrPrice: isLong ? candle.high : candle.low
+              });
+              if (beEval.promoted) {
+                pos.initialStopLoss = initSl;
+                pos.stopLoss = beEval.level;
+                pos.breakEvenLocked = true;
               }
             }
 

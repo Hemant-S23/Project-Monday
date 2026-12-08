@@ -11,7 +11,7 @@ import { ChartManager } from './ui/chartManager.js';
 import { TerminalUI } from './ui/terminalUI.js';
 import { AuthManager } from './auth/authManager.js';
 import { SignalEngine, classifyClosedSignalOutcome, isStablecoinAsset } from './engine/signalEngine.js';
-import { toEpochMs, computeRiskSyncedSizing, computeDailyDrawdownStatus, evaluateBtcCascadeShock, computeBtcImpulseDirection, getEffectiveMaxTrades } from './engine/marketStateEngine.js';
+import { toEpochMs, computeRiskSyncedSizing, computeDailyDrawdownStatus, evaluateBtcCascadeShock, computeBtcImpulseDirection, getEffectiveMaxTrades, canOpenCorrelatedPosition, evaluateLiveEntryFillGuard } from './engine/marketStateEngine.js';
 
 /**
  * Main Application Orchestrator
@@ -1360,31 +1360,28 @@ class App {
               const curP = hasLive ? Number(adapter.getCurrentPrice(cs.asset) || 0) : 0;
               if (!curP || curP <= 0) continue;
 
-              const isLong = csDir === 'LONG';
+              // Anti-Chasing & Honest Fill Guard: never chase after >12% toward TP or R:R < 1.75
               const origEntry = Number(cs.entry_price);
               const slP = Number(cs.stop_loss);
               const tpP = Number(cs.target_price);
-              const inZone = isLong ? (curP > slP && curP < tpP) : (curP < slP && curP > tpP);
-              if (!inZone) continue;
-
-              // Anti-Chasing & Honest Fill Guard: never enter retroactively at stale signal.entry_price
-              // if price already ran >25% toward TP, or remaining R:R dropped below 1.35
-              const totalRun = Math.abs(tpP - origEntry);
-              const chasedDist = isLong ? Math.max(0, curP - origEntry) : Math.max(0, origEntry - curP);
-              const chasedPct = totalRun > 0 ? (chasedDist / totalRun) : 1;
-              const remRisk = Math.abs(curP - slP);
-              const remReward = Math.abs(tpP - curP);
-              const remRR = remRisk > 0 ? (remReward / remRisk) : 0;
-              if (chasedPct > 0.25 || remRR < 1.35) continue;
+              const fillGuard = evaluateLiveEntryFillGuard({
+                direction: csDir,
+                limitEntry: origEntry,
+                currentPrice: curP,
+                stopLoss: slP,
+                target: tpP,
+                minRR: settings.minRR
+              });
+              if (!fillGuard.allowed) continue;
 
               await this.handleAutoPilotSignalFill({
                 id: cs.id,
                 asset: cs.asset,
                 direction: cs.direction,
-                entryPrice: curP,
+                entryPrice: origEntry,
                 stopLossPrice: slP,
                 takeProfitPrice: tpP,
-                riskReward: +remRR.toFixed(2)
+                riskReward: fillGuard.remRR
               });
             }
           }
@@ -1471,7 +1468,7 @@ class App {
           pos._justLockedBE = false;
           this.syncTradeToSupabase(pos).catch(() => {});
           if (Date.now() > (this._bootQuietUntil || 0)) {
-            this.ui.showToast('🛡️ Breakeven Locked', `${pos.asset} reached +1R — SL moved to ${this.ui.formatPrice(pos.stopLoss, '$')} (Risk-Free).`, 'info');
+            this.ui.showToast('🛡️ Breakeven Locked', `${pos.asset} reached +1.60R — SL moved to ${this.ui.formatPrice(pos.stopLoss, '$')} (+0.40R Locked).`, 'info');
           }
         }
       });
@@ -1895,47 +1892,7 @@ class App {
           }
         }
 
-        // -------------------------------------------------------------
-        // TRIGGER 3: Deep Confirmed Structural Breakdown (MSS Invalidation)
-        // Requires mature trade (>=10m) & deeper closed-candle break (-0.65R to -0.92R) so valid pullbacks aren't choked!
-        // -------------------------------------------------------------
-        const isSynthetic5M = adapter.cache?.[pos.asset]?.syntheticFlags?.['5M'] === true;
-        const priceMovePct = pos.entry > 0 ? Math.abs(livePrice - pos.entry) / pos.entry : 0;
-        if (!triggerReason && !isSynthetic5M && priceMovePct <= 0.20 && currentR <= -0.65 && currentR >= -0.92 && tradeAgeMs >= 600000) {
-          try {
-            const candles5M = await adapter.getHistoricalCandles(pos.asset, '5M');
-            if (candles5M && candles5M.length >= 20) {
-              const closes = candles5M.map(c => c.close);
-              const ema20 = this.strategyEngine.calculateEMA(closes, 20);
-              // Confirmed closed candle ONLY (never forming candle noise)
-              const closedCandle = candles5M[candles5M.length - 2];
-
-              if (isLong) {
-                if (closedCandle && closedCandle.close < ema20 && livePrice < ema20) {
-                  const swingLow6 = Math.min(...candles5M.slice(-7, -1).map(c => c.low));
-                  if (closedCandle.close < swingLow6 && livePrice < swingLow6) {
-                    triggerReason = 'STRUCTURAL_INVALIDATION';
-                    triggerTitle = '📉 Structural Invalidation Cut';
-                    triggerDetail = `Confirmed 5M breakdown below EMA20 & 6-bar swing low. Cut at ${currentR.toFixed(2)}R.`;
-                  }
-                }
-              } else {
-                if (closedCandle && closedCandle.close > ema20 && livePrice > ema20) {
-                  const swingHigh6 = Math.max(...candles5M.slice(-7, -1).map(c => c.high));
-                  if (closedCandle.close > swingHigh6 && livePrice > swingHigh6) {
-                    triggerReason = 'STRUCTURAL_INVALIDATION';
-                    triggerTitle = '📈 Structural Invalidation Cut';
-                    triggerDetail = `Confirmed 5M breakout above EMA20 & 6-bar swing high. Cut at ${currentR.toFixed(2)}R.`;
-                  }
-                }
-              }
-            }
-          } catch (err) {
-            // Non-blocking
-          }
-        }
-
-        // If any trigger fired, execute early exit
+        // If any trigger fired, execute early exit (structural SL handles normal 5M pullbacks without chop-outs)
         if (triggerReason) {
           const exitTime = Date.now();
           const activeCandle = adapter.getActiveCandle ? adapter.getActiveCandle(pos.asset, '5M') : null;
@@ -2004,8 +1961,8 @@ class App {
 
     try {
       const settings = this.getAutoPilotSettings();
-      const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
-      const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.5, 8);
+      const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 2);
+      const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 6);
       if (dailyGuard.paused && settings.maxTrades < 900) {
         console.log(`[Auto-Pilot Shield] ${dailyGuard.reason} — pausing new entries until next IST session.`);
         return;
@@ -2296,22 +2253,22 @@ class App {
   async handleAutoPilotSignalFill(signal) {
     if (!signal || !this.autoPilotEnabled) return;
     const settings = this.getAutoPilotSettings();
-    const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
-    const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.5, 8);
+    const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 2);
+    const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 6);
     if (dailyGuard.paused && settings.maxTrades < 900) {
       console.log(`[Auto-Pilot Fill] Paused: ${dailyGuard.reason}`);
       return;
     }
     const sigDir = (signal.direction || 'LONG').toUpperCase();
 
-    // 1. Check max concurrent trades limit
-    if (effectiveMax < 900 && this.paperTrader.openPositions.length >= effectiveMax) {
-      console.warn(`[Auto-Pilot Fill] Max ${effectiveMax} trades already open. Skipping fill for ${signal.asset}.`);
-      return;
-    }
-
-    // 2. Check duplicate position on same asset
-    if (this.paperTrader.openPositions.some(p => p.asset === signal.asset)) {
+    // 1 & 2. Basket Cap, Asset Lock & Correlation Beta Guard
+    const corrCheck = canOpenCorrelatedPosition(this.paperTrader.openPositions, signal.asset, sigDir, {
+      configuredMax: settings.maxTrades,
+      basketCap: 2,
+      btcMacroStrong: !!(this.lastKnownState?.targetAsset === 'BTC' && !this.lastKnownState?.htfTrend?.isChop && (this.lastKnownState?.htfTrend?.adx || 0) >= 24)
+    });
+    if (!corrCheck.allowed) {
+      console.warn(`[Auto-Pilot Fill] Blocked ${signal.asset} ${sigDir}: ${corrCheck.reason}`);
       return;
     }
 
@@ -2362,18 +2319,17 @@ class App {
     const liveP = Number(adapter.getCurrentPrice(signal.asset) || 0);
     if (!liveP || liveP <= 0) return;
 
-    if (sigDir === 'LONG' && (liveP <= slNum || liveP >= tpNum)) return;
-    if (sigDir === 'SHORT' && (liveP >= slNum || liveP <= tpNum)) return;
-
+    const fillGuard = evaluateLiveEntryFillGuard({
+      direction: sigDir,
+      limitEntry: signalLimit,
+      currentPrice: liveP,
+      stopLoss: slNum,
+      target: tpNum,
+      minRR: settings.minRR
+    });
+    if (!fillGuard.allowed) return;
     const fillEntry = liveP;
-    const totalBlueprintRun = Math.abs(tpNum - signalLimit);
-    const chasedDist = sigDir === 'LONG' ? Math.max(0, fillEntry - signalLimit) : Math.max(0, signalLimit - fillEntry);
-    const chasedPct = totalBlueprintRun > 0 ? (chasedDist / totalBlueprintRun) : 0;
-    const remRisk = Math.abs(fillEntry - slNum);
-    const remReward = Math.abs(tpNum - fillEntry);
-    const remRR = remRisk > 0 ? +(remReward / remRisk).toFixed(2) : 0;
-    const minFillRR = Math.max(1.35, +((Number(settings.minRR) || 2.0) - 0.65).toFixed(2));
-    if (chasedPct > 0.25 || remRR < minFillRR) return;
+    const remRR = fillGuard.remRR;
 
     const lev = settings.leverage || 20;
     const { posSize, notional, marginUsed, actualRiskUSD } = computeRiskSyncedSizing({
@@ -2471,19 +2427,25 @@ class App {
       return;
     }
 
-    // 1. Max Concurrent Trades Guardrail (Capped at 3 correlated crypto positions unless test override >= 900)
-    const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 3);
-    if (effectiveMax < 900 && currentOpenCount >= effectiveMax) {
+    // 1. Basket Cap & Correlated Beta Guard (max 2 concurrent positions; max 1 same-direction unless strong BTC trend)
+    const corrCheck = canOpenCorrelatedPosition(openPositions, asset, direction, {
+      configuredMax: settings.maxTrades,
+      basketCap: 2,
+      btcMacroStrong: !!(strategyResult?.externalTelemetry?.btcMacroStrong)
+    });
+    if (!corrCheck.allowed && corrCheck.reason !== 'ASSET_ALREADY_OPEN') {
+      const skipMsg = corrCheck.reason === 'CORRELATED_BETA_LOCK'
+        ? `Correlation Beta Lock: already holding ${corrCheck.sameDirCount} ${direction} position. Stacking correlated crypto exposure blocked.`
+        : `Auto-Pilot currently holds ${currentOpenCount} active open positions (${openPositions.map(p => p.asset).join(', ')}).`;
       this.ui.appendAutonomousDecisionCard({
         action: 'SKIPPED',
         asset,
         direction,
         openCount: currentOpenCount,
-        maxTrades: effectiveMax,
-        skipReason: `Max ${effectiveMax} Concurrent Trades Limit Reached`,
-        skipExplanation: `Auto-Pilot currently holds ${currentOpenCount} active open positions (${openPositions.map(p => p.asset).join(', ')}). To prevent correlated basket over-exposure & fee bleed, new entries are strictly capped until an existing trade hits TP or SL.`
+        maxTrades: corrCheck.effectiveMax,
+        skipReason: corrCheck.reason === 'CORRELATED_BETA_LOCK' ? `Correlated ${direction} Exposure Blocked` : `Max ${corrCheck.effectiveMax} Concurrent Trades Limit Reached`,
+        skipExplanation: skipMsg
       });
-      this.ui.showToast('⚠️ Auto-Pilot Throttled', `Max ${effectiveMax} concurrent positions active. Capital protection preserved.`, 'warning');
       return;
     }
 

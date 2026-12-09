@@ -1062,6 +1062,17 @@ class App {
           liveHydratePrices[ct.asset] = liveAdapterP;
         }
 
+        const cloudLev = Number(openMeta.leverage || 20);
+        const cloudLiq = Number(openMeta.liquidationPrice || 0) > 0
+          ? Number(openMeta.liquidationPrice)
+          : this.derivativesEngine.calcLiquidationPrice({
+              entry: entryP,
+              direction: ct.direction,
+              leverage: cloudLev,
+              asset: ct.asset,
+              market: ct.market || 'Crypto'
+            });
+
         newOpenPositions.push({
           id: ct.id,
           market: ct.market || 'Crypto',
@@ -1076,9 +1087,10 @@ class App {
           positionSize: posSz,
           riskUSD: Number(ct.risk_usd || 20),
           rewardUSD: Number(ct.reward_usd || 60),
-          rrRatio: Number(ct.rr_ratio || 3.0),
-          leverage: 20,
+          rrRatio: Number(ct.rr_ratio || 2.0),
+          leverage: cloudLev,
           marginUSD: Number(ct.risk_usd || 20),
+          liquidationPrice: cloudLiq,
           notionalUSD: notional,
           entryFeeUSD: entryFee,
           estExitFeeUSD: entryFee,
@@ -1599,27 +1611,33 @@ class App {
     const eventRisk = this.newsEngine.getOverallEventRisk(targetAsset, 'Crypto');
     const settings = this.getAutoPilotSettings();
 
-    // Compute BTC Macro Directional Bias & Fast V-Reversal Impulse Guard for altcoins
+    // Compute BTC Macro Directional Bias, Chop Shield & Fast V-Reversal Impulse Guard for altcoins
     let btcMacroDirection = null;
     let btcMacroStrong = false;
+    let btcMacroChop = false;
     let btcImpulseDir = null;
     if (targetAsset !== 'BTC') {
       const btcCachedEval = this.strategyEngine?.lastEvaluations?.get('BTC');
       if (btcCachedEval?.htfTrend) {
         btcMacroDirection = btcCachedEval.htfTrend.direction;
         btcMacroStrong = isStrongBtcMacro(btcCachedEval.htfTrend);
+        btcMacroChop = !!(btcCachedEval.htfTrend.isChop || (btcCachedEval.htfTrend.adx !== null && btcCachedEval.htfTrend.adx < 18));
         this._btcMacroStrong = btcMacroStrong;
+        this._btcMacroChop = btcMacroChop;
         this._btcMacroCheckedAt = Date.now();
       }
       try {
         const btc1H = await adapter.getHistoricalCandles('BTC', '1H');
         if (btc1H && btc1H.length >= 14) {
           btcImpulseDir = computeBtcImpulseDirection(btc1H);
+          this._btcImpulseDir = btcImpulseDir;
           if (!btcMacroDirection && btc1H.length >= 20) {
             const btcHtf = this.strategyEngine.calculateHTFTrend(btc1H);
             btcMacroDirection = btcHtf.direction;
             btcMacroStrong = isStrongBtcMacro(btcHtf);
+            btcMacroChop = !!(btcHtf.isChop || (btcHtf.adx !== null && btcHtf.adx < 18));
             this._btcMacroStrong = btcMacroStrong;
+            this._btcMacroChop = btcMacroChop;
             this._btcMacroCheckedAt = Date.now();
           }
         }
@@ -1629,6 +1647,8 @@ class App {
       try {
         const btcHtfSelf = this.strategyEngine.calculateHTFTrend(candles1H);
         this._btcMacroStrong = isStrongBtcMacro(btcHtfSelf);
+        this._btcMacroChop = !!(btcHtfSelf.isChop || (btcHtfSelf.adx !== null && btcHtfSelf.adx < 18));
+        this._btcImpulseDir = computeBtcImpulseDirection(candles1H);
         this._btcMacroCheckedAt = Date.now();
       } catch (e) {}
     }
@@ -1642,7 +1662,7 @@ class App {
       currentPrice,
       currencySymbol,
       relatedAsset,
-      { sentiment, fundingData, eventRisk, userStandards: settings, btcMacroDirection, btcMacroStrong, btcImpulseDir }
+      { sentiment, fundingData, eventRisk, userStandards: settings, btcMacroDirection, btcMacroStrong, btcMacroChop, btcImpulseDir }
     );
 
     const isSynthetic = typeof adapter.isAssetSynthetic === 'function' ? adapter.isAssetSynthetic(targetAsset) : false;
@@ -2267,6 +2287,16 @@ class App {
   }
 
   async handleAutoPilotSignalFill(signal) {
+    if (!signal || !this.autoPilotEnabled || this._isFillingSignal) return;
+    this._isFillingSignal = true;
+    try {
+      return await this._executeAutoPilotSignalFill(signal);
+    } finally {
+      this._isFillingSignal = false;
+    }
+  }
+
+  async _executeAutoPilotSignalFill(signal) {
     if (!signal || !this.autoPilotEnabled) return;
     const settings = this.getAutoPilotSettings();
     const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 2);
@@ -2277,16 +2307,25 @@ class App {
     }
     const sigDir = (signal.direction || 'LONG').toUpperCase();
 
-    // Refresh BTC strong-macro status if unknown or >5m stale regardless of active screen asset
-    if (!this._btcMacroCheckedAt || (Date.now() - this._btcMacroCheckedAt) > 300000) {
+    // Refresh BTC strong-macro & chop status if unknown or >3m stale
+    if (!this._btcMacroCheckedAt || (Date.now() - this._btcMacroCheckedAt) > 180000) {
       try {
         const btcAdapter = this.getActiveAdapter();
         const btc1H = btcAdapter?.getHistoricalCandles ? await btcAdapter.getHistoricalCandles('BTC', '1H') : null;
         if (btc1H && btc1H.length >= 20 && this.strategyEngine) {
-          this._btcMacroStrong = isStrongBtcMacro(this.strategyEngine.calculateHTFTrend(btc1H));
+          const btcHtf = this.strategyEngine.calculateHTFTrend(btc1H);
+          this._btcMacroStrong = isStrongBtcMacro(btcHtf);
+          this._btcMacroChop = !!(btcHtf.isChop || (btcHtf.adx !== null && btcHtf.adx < 18));
+          this._btcImpulseDir = computeBtcImpulseDirection(btc1H);
           this._btcMacroCheckedAt = Date.now();
         }
       } catch (e) {}
+    }
+
+    // Block filling altcoin signals when BTC is in dead chop (ADX < 18 / ER < 0.22) without directional impulse
+    if (signal.asset !== 'BTC' && this._btcMacroChop && !this._btcImpulseDir) {
+      console.warn(`[Auto-Pilot Fill] Blocked ${signal.asset} ${sigDir}: BTC 1H Chop Shield active.`);
+      return;
     }
 
     // 1 & 2. Basket Cap, Asset Lock & Correlation Beta Guard
@@ -2370,6 +2409,13 @@ class App {
     const rr = remRR;
 
     const activeCandle = adapter.getActiveCandle ? adapter.getActiveCandle(signal.asset, '5M') : null;
+    const liqPrice = this.derivativesEngine.calcLiquidationPrice({
+      entry: fillEntry,
+      direction: sigDir,
+      leverage: lev,
+      asset: signal.asset,
+      market: 'Crypto'
+    });
     const trade = this.paperTrader.executePaperTrade({
       asset: signal.asset,
       market: 'Crypto',
@@ -2384,6 +2430,7 @@ class App {
       marginUSD: marginUsed,
       notionalUSD: notional,
       positionSize: posSize,
+      liquidationPrice: liqPrice,
       rrRatio: rr,
       riskUSD: actualRiskUSD,
       rewardUSD: +(actualRiskUSD * rr).toFixed(2)
@@ -2407,7 +2454,7 @@ class App {
       this.updateTradeJournalAndStats();
       this.ui.updateOpenPositions(this.paperTrader.openPositions);
       this.ui.updateHeaderAccountHUD(this.paperTrader.getLiveEquity());
-      this.syncTradeToSupabase(trade).catch(() => { });
+      await this.syncTradeToSupabase(trade).catch(() => { });
       if (Date.now() > (this._bootQuietUntil || 0)) {
         this.ui.showToast('🤖 Auto-Pilot Position Filled', `${signal.asset} ${sigDir} Limit Order filled @ $${signal.entryPrice}!`, 'success');
         this.voiceAssistant.speak(`Auto-pilot position filled for ${signal.asset} ${sigDir}. Stoploss and target armed.`);

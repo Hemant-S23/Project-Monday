@@ -123,11 +123,13 @@ async function runDaemon() {
 
   let btcMacroDirection = null;
   let btcMacroStrong = false;
+  let btcMacroChop = false;
   let btcImpulseDir = null;
   if (btc1HCandles && btc1HCandles.length >= 20) {
     const btcHtf = strategyEngine.calculateHTFTrend(btc1HCandles);
     btcMacroDirection = btcHtf.direction;
     btcMacroStrong = isStrongBtcMacro(btcHtf);
+    btcMacroChop = !!(btcHtf.isChop || (btcHtf.adx !== null && btcHtf.adx < 18));
     btcImpulseDir = computeBtcImpulseDirection(btc1HCandles);
   }
 
@@ -269,13 +271,14 @@ async function runDaemon() {
         continue;
       }
 
-      // 15-min post-resolution cooldown per asset
+      // Post-resolution cooldown: 90m after SL/invalidation to stop choppy re-entries; 30m after TP/BE
       const recentlyResolved = existingSignals.some(s => {
         if (s.asset !== asset || !['SIGNAL_SL_HIT', 'SIGNAL_TP_HIT', 'SIGNAL_BE_HIT', 'SIGNAL_INVALIDATED'].includes(s.status)) return false;
         let m = {};
         try { m = JSON.parse(s.strategy || '{}'); } catch (e) {}
         const cAt = Number(m.closedAt) || (s.closed_at ? new Date(s.closed_at).getTime() : 0);
-        return cAt > 0 && (now - cAt) < (15 * 60 * 1000);
+        const cooldownMs = (s.status === 'SIGNAL_SL_HIT' || s.status === 'SIGNAL_INVALIDATED') ? (90 * 60 * 1000) : (30 * 60 * 1000);
+        return cAt > 0 && (now - cAt) < cooldownMs;
       });
       if (recentlyResolved) {
         continue;
@@ -295,7 +298,7 @@ async function runDaemon() {
         currentPrice,
         '$',
         'ETH',
-        { userStandards, eventRisk, btcMacroDirection, btcMacroStrong, btcImpulseDir }
+        { userStandards, eventRisk, btcMacroDirection, btcMacroStrong, btcMacroChop, btcImpulseDir }
       );
 
       // 🔒 STRICT INSTITUTIONAL GATE: Require CONFIRMED state + configured confluence + realistic structural RR

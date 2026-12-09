@@ -45,12 +45,20 @@ export class StrategyEngine {
       });
     }
 
-    // 🔒 BTC MACRO REGIME & LIVE IMPULSE ALIGNMENT SHIELD:
-    // Avoid counter-trend altcoin traps when BTC 1H has strong directional momentum OR rapid V-reversal impulse
+    // 🔒 BTC MACRO REGIME, CHOP & IMPULSE ALIGNMENT SHIELD:
+    // 1. When BTC 1H is in dead chop (ADX < 18 or ER < 0.22) without a directional impulse, refuse altcoin trend traps!
+    // 2. When BTC has strong trend or impulse, block counter-trend altcoins.
     const btcMacroDir = externalTelemetry?.btcMacroDirection;
     const btcMacroStrong = !!externalTelemetry?.btcMacroStrong;
+    const btcMacroChop = !!externalTelemetry?.btcMacroChop;
     const btcImpulseDir = externalTelemetry?.btcImpulseDir;
     const activeBtcBias = btcMacroStrong ? btcMacroDir : btcImpulseDir;
+    if (targetAsset !== 'BTC' && btcMacroChop && !btcImpulseDir) {
+      return this.createState('WAIT', 'BTC Chop Shield: BTC 1H market is range-bound/choppy. Altcoin trend entries paused until BTC expands.', {
+        htfTrend,
+        targetAsset
+      });
+    }
     if (targetAsset !== 'BTC' && activeBtcBias && activeBtcBias !== 'UNCLEAR' && htfTrend.direction !== activeBtcBias) {
       return this.createState('WAIT', `BTC Macro Shield: BTC 1H impulse is ${activeBtcBias}. Counter-trend ${htfTrend.direction === 'BULLISH' ? 'LONG' : 'SHORT'} on ${targetAsset} blocked.`, {
         htfTrend,
@@ -204,6 +212,9 @@ export class StrategyEngine {
     else if (confluenceScore >= minConfluence) confluenceGrade = `GRADE A [THRESHOLD ≥ ${minConfluence}%]`;
     else if (confluenceScore >= 50) confluenceGrade = 'GRADE B [DEVELOPING]';
 
+    // Require FVG/Order Block OR strong ADX (>= 25) so borderline ADX 22 Fib-only setups never churn
+    const hasQualityStructureOrMomentum = ltfStructure.hasFvgOrOb || (htfTrend.adx !== null && htfTrend.adx >= 25);
+
     // State synthesis: Require HTF trend + Pullback + Displacement Confirmation + RSI Momentum + Min R:R
     if (ltfStructure.isInvalidated) {
       state = 'CANCELLED';
@@ -212,6 +223,7 @@ export class StrategyEngine {
       !htfTrend.isChop &&
       ltfStructure.hasRange &&
       ltfStructure.inPullbackZone &&
+      hasQualityStructureOrMomentum &&
       ltfStructure.hasConfirmation &&
       rsiAligned &&
       !levels.slTooWide &&
@@ -299,10 +311,20 @@ export class StrategyEngine {
     if (belowSlowEMA)     confidence -= 1;
     if (below200EMA)      confidence -= 2;
 
-    // --- Institutional Chop & Trend Strength Gate (1H ADX + EMA Spread) ---
+    // --- Institutional Chop & Trend Strength Gate (1H ADX + EMA Spread + 10h Directional Efficiency Ratio) ---
     const adx = this.calculateADX(candles, 14);
     const emaSpreadPct = lastClose > 0 ? +((Math.abs(emaFast - emaSlow) / lastClose) * 100).toFixed(2) : 0;
-    const isChop = (adx !== null && adx < 22) || (emaSpreadPct < 0.35 && (adx === null || adx < 25));
+    let efficiencyRatio = 1.0;
+    if (closes.length >= 11) {
+      const erSlice = closes.slice(-11);
+      let sumSteps = 0;
+      for (let i = 1; i < erSlice.length; i++) sumSteps += Math.abs(erSlice[i] - erSlice[i - 1]);
+      const netDelta = Math.abs(erSlice[erSlice.length - 1] - erSlice[0]);
+      efficiencyRatio = sumSteps > 0 ? +(netDelta / sumSteps).toFixed(2) : 0;
+    }
+    const isChop = (adx !== null && adx < 22)
+      || (emaSpreadPct < 0.35 && (adx === null || adx < 25))
+      || (efficiencyRatio < 0.22 && (adx === null || adx < 28));
 
     // 🔒 INSTITUTIONAL MACRO REGIME SHIELD + CHOP BLOCK:
     // Require genuine fast-vs-mid EMA alignment (never classify rolling-over EMA12 < EMA26 as BULLISH)
@@ -328,6 +350,7 @@ export class StrategyEngine {
       confidence,
       adx,
       emaSpreadPct,
+      efficiencyRatio,
       isChop
     };
   }
@@ -629,18 +652,18 @@ export class StrategyEngine {
     const rawSl = trendDirection === 'BULLISH' ? (swingLow5m - wickPad) : (swingHigh5m + wickPad);
     const rawRisk = Math.abs(entryPrice - rawSl);
 
-    const minRisk = Math.max(atr5m * 1.5, entryPrice * 0.0115); // Minimum 1.15% structural SL prevents 5M wick sweeps & fee dominance
-    const maxRisk = Math.min(entryPrice * 0.028, Math.max(atr1h * 1.6, entryPrice * 0.020)); // Cap 2.0% - 2.8%
+    const minRisk = Math.max(atr1h * 1.35, atr5m * 2.2, entryPrice * 0.016); // Volatility-scaled >=1.60% SL prevents 1H wick sweeps
+    const maxRisk = Math.min(entryPrice * 0.032, Math.max(atr1h * 2.0, entryPrice * 0.024)); // Cap 2.4% - 3.2%
 
     const slTooWide = rawRisk > (maxRisk * 1.45);
     const riskDist = Math.min(maxRisk, Math.max(minRisk, rawRisk));
     const stopLoss = trendDirection === 'BULLISH' ? (entryPrice - riskDist) : (entryPrice + riskDist);
 
-    // 2. Dynamic 1H Liquidity Pools & Realistic Target Feasibility (min 2.2% move keeps 0.10% fee < 4.5% of reward)
-    const minWantedReward = Math.max(riskDist * rrMult, entryPrice * 0.022);
+    // 2. Dynamic 1H Liquidity Pools & Realistic Target Feasibility (min 3.2% move keeps fees < 3.5% of reward)
+    const minWantedReward = Math.max(riskDist * rrMult, entryPrice * 0.032);
     const isStrongMomentum = (adx !== null && adx >= 26) || isWhaleVolume;
     const maxAtrReach = atr1h * (isStrongMomentum ? 8.0 : 6.0);
-    const maxReachDist = Math.max(maxAtrReach, entryPrice * (isStrongMomentum ? 0.065 : 0.042));
+    const maxReachDist = Math.max(maxAtrReach, entryPrice * (isStrongMomentum ? 0.068 : 0.048));
 
     const h1Slice = (candles1H && candles1H.length >= 8) ? candles1H.slice(-48) : [];
     const swingPools = [];

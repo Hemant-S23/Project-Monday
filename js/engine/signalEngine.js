@@ -56,7 +56,8 @@ export function formatLevelPrice(val, asset) {
   if (isNaN(n)) return 0;
   if (asset === 'BTC') return +n.toFixed(1);
   if (asset === 'ETH' || asset === 'SOL') return +n.toFixed(2);
-  if (n < 0.001) return +n.toFixed(6);
+  if (n < 0.0001) return +n.toFixed(8);
+  if (n < 0.001) return +n.toFixed(7);
   if (n < 0.1) return +n.toFixed(5);
   if (n < 1) return +n.toFixed(4);
   if (n < 100) return +n.toFixed(3);

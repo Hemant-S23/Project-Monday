@@ -43,6 +43,7 @@ import { PaperTrader } from '../js/paperTrading/paperTrader.js';
 import { CryptoAdapter } from '../js/adapters/cryptoAdapter.js';
 import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
 import { StrategyEngine } from '../js/engine/strategyEngine.js';
+import { formatLevelPrice } from '../js/engine/signalEngine.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -755,6 +756,64 @@ await check('9.6 Cloud parity, safe reset JWT, honest zero-state Passbook & Mark
 
   const marketsHtml = fs.readFileSync(path.join(ROOT_DIR, 'pages/markets.html'), 'utf8');
   assert.ok(marketsHtml.includes('wss://ws-feed.exchange.coinbase.com'), 'Markets page must stream real-time Coinbase WebSocket tickers');
+});
+
+await check('9.7 BTC Chop Shield, Efficiency Ratio filter, >=1.60% ATR SL, 8-dec PEPE precision & fill mutex', () => {
+  const se = new StrategyEngine();
+  const baseMs = Date.parse('2026-12-09T00:00:00.000Z');
+
+  // 1. Oscillating 1H range (ER < 0.22) must classify as chop
+  const chop1H = Array.from({ length: 50 }, (_, i) => {
+    const p = 100 + (i % 2 === 0 ? 1.8 : -1.8);
+    return { time: baseMs + i * 3600_000, open: p - 0.5, high: p + 1.0, low: p - 1.0, close: p, volume: 1000 };
+  });
+  const chopHtf = se.calculateHTFTrend(chop1H);
+  assert.equal(chopHtf.isChop, true, 'Sideways oscillating range must trigger isChop via Efficiency Ratio / ADX');
+  assert.equal(chopHtf.direction, 'UNCLEAR');
+
+  // 2. Trending altcoin must be blocked when BTC 1H is in dead chop without impulse
+  const trend1H = Array.from({ length: 50 }, (_, i) => ({
+    time: baseMs - (50 - i) * 3600_000,
+    open: 3.70 + i * 0.008,
+    high: 3.74 + i * 0.008,
+    low: 3.68 + i * 0.008,
+    close: 3.73 + i * 0.008,
+    volume: 5000
+  }));
+  const tight5M = Array.from({ length: 24 }, (_, i) => ({
+    time: baseMs + i * 300_000,
+    open: 4.08 + i * 0.0003,
+    high: 4.09 + i * 0.0003,
+    low: 4.072 + i * 0.0003,
+    close: 4.088 + i * 0.0003,
+    volume: 1000
+  }));
+  const blockedByBtcChop = se.evaluate('FIL', trend1H, tight5M, tight5M, 4.088, '$', 'ETH', {
+    btcMacroDirection: 'UNCLEAR',
+    btcMacroStrong: false,
+    btcMacroChop: true,
+    btcImpulseDir: null
+  });
+  assert.equal(blockedByBtcChop.state, 'WAIT', 'Altcoin trend setup must wait when BTC is in dead chop (ADX 9.1 / ER 0.01)');
+
+  // 3. Volatility-scaled SL floor must be >= 1.60% (no more 1.15% noise stop-outs)
+  const lvls = se.calculateLevelsAndRR(tight5M, trend1H, 'BULLISH', 4.088, 2.0, 26, true);
+  assert.ok(lvls.slPct >= 1.59, `SL floor must be >= 1.60% to clear 1H wicks (got ${lvls.slPct}%)`);
+
+  // 4. Micro-coin PEPE precision must keep 8 decimals (no 0.000004 collapse)
+  assert.equal(formatLevelPrice(0.00000368, 'PEPE'), 0.00000368, 'Micro-coin <0.0001 must keep 8 decimals');
+  assert.equal(formatLevelPrice(0.00000364, 'PEPE'), 0.00000364, 'PEPE SL must remain distinct from Entry');
+
+  // 5. Signal-fill mutex, liquidationPrice, monday-daemon BE label & 90m post-SL cooldown
+  const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
+  assert.ok(appSrc.includes('this._isFillingSignal'), 'app.js must guard handleAutoPilotSignalFill with async mutex');
+  assert.ok(appSrc.includes('liquidationPrice: cloudLiq'), 'Cloud hydration must compute liquidationPrice');
+
+  const daemonSrc = fs.readFileSync(path.join(ROOT_DIR, 'monday-daemon.js'), 'utf8');
+  assert.ok(daemonSrc.includes("if (meta.breakEvenLocked)") && daemonSrc.includes("sig.status = 'SIGNAL_BE_HIT'"), 'monday-daemon must label BE stops as SIGNAL_BE_HIT');
+
+  const radarSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts/alpha_radar_daemon.js'), 'utf8');
+  assert.ok(radarSrc.includes('90 * 60 * 1000'), 'alpha_radar_daemon must enforce 90m post-SL cooldown');
 });
 
 console.log(`\n=== AUDIT SUMMARY: ${passed} checks passed ===`);

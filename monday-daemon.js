@@ -337,14 +337,21 @@ class MondayAutoPilotDaemon {
           updated.push(sig);
           this.log(`🏆 [RADAR TARGET HIT] ${sig.asset} ${sig.direction} reached target (+${sig.r_multiple}R)!`, 'SETTLED');
         } else if (slHit) {
-          sig.status = 'SIGNAL_SL_HIT';
-          sig.result = 'LOSS';
-          sig.r_multiple = -1.0;
+          if (meta.breakEvenLocked) {
+            sig.status = 'SIGNAL_BE_HIT';
+            sig.result = 'BREAKEVEN';
+            sig.r_multiple = 0.4;
+            this.log(`🛡️ [RADAR BREAKEVEN SAFE] ${sig.asset} ${sig.direction} closed with protected profit (+0.40R).`, 'SETTLED');
+          } else {
+            sig.status = 'SIGNAL_SL_HIT';
+            sig.result = 'LOSS';
+            sig.r_multiple = -1.0;
+            this.log(`🛑 [RADAR STOPPED OUT] ${sig.asset} ${sig.direction} hit stop loss (-1.0R).`, 'SETTLED');
+          }
           sig.closed_at = new Date(now).toISOString();
           meta.closedAt = now;
           sig.strategy = JSON.stringify(meta);
           updated.push(sig);
-          this.log(`🛑 [RADAR STOPPED OUT] ${sig.asset} ${sig.direction} hit stop loss (-1.0R).`, 'SETTLED');
         } else {
           // ⚡ AUTOPILOT ACTIVE SIGNAL ADOPTION:
           // If Auto-Pilot is enabled and the desk holds 0 positions for this active tradeable signal,
@@ -696,6 +703,7 @@ class MondayAutoPilotDaemon {
       const settings = this.getAutoPilotSettings();
       let btcMacroDirection = null;
       let btcMacroStrong = false;
+      let btcMacroChop = false;
       let btcImpulseDir = null;
       if (asset !== 'BTC') {
         const btc1H = this.candleCache['BTC_3600'] || await this.fetchCandles('BTC', 3600);
@@ -705,6 +713,7 @@ class MondayAutoPilotDaemon {
             const btcHtf = this.strategyEngine.calculateHTFTrend(btc1H);
             btcMacroDirection = btcHtf.direction;
             btcMacroStrong = isStrongBtcMacro(btcHtf);
+            btcMacroChop = !!(btcHtf.isChop || (btcHtf.adx !== null && btcHtf.adx < 18));
           }
         }
       }
@@ -717,7 +726,7 @@ class MondayAutoPilotDaemon {
         currentPrice,
         '$',
         relatedAsset,
-        { userStandards: settings, btcMacroDirection, btcMacroStrong, btcImpulseDir }
+        { userStandards: settings, btcMacroDirection, btcMacroStrong, btcMacroChop, btcImpulseDir }
       );
 
       // Event Risk Shield

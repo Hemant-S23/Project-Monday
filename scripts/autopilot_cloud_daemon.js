@@ -21,6 +21,7 @@ import {
   assertPriceWithinCandle,
   computeRiskSyncedSizing,
   computeDailyDrawdownStatus,
+  computeBtcImpulseDirection,
   getEffectiveMaxTrades,
   evaluateBreakevenPromotion,
   canOpenCorrelatedPosition,
@@ -400,6 +401,8 @@ async function main() {
   const btcHtf = btc1HData?.candles?.length >= 20 ? strategyEngine.calculateHTFTrend(btc1HData.candles) : null;
   const btcMacroStrong = isStrongBtcMacro(btcHtf);
   const btcMacroDir = btcHtf?.direction || null;
+  const btcMacroChop = !!(btcHtf && (btcHtf.isChop || (btcHtf.adx !== null && btcHtf.adx < 18)));
+  const btcImpulseDir = btc1HData?.candles?.length >= 14 ? computeBtcImpulseDirection(btc1HData.candles) : null;
 
   const activeSignals = await fetchJson(
     `${SUPABASE_URL}/rest/v1/paper_trades?status=eq.SIGNAL_ACTIVE&order=created_at.desc&limit=40`,
@@ -423,7 +426,11 @@ async function main() {
     if (sigMeta.tradeId || sigMeta.breakEvenLocked) continue;
 
     const dir = (sig.direction || 'LONG').toUpperCase();
-    // Block altcoin setups fighting strong BTC macro direction
+    // Block altcoin setups when BTC is in dead chop (ADX < 18 / ER < 0.22) or fighting strong BTC macro
+    if (sig.asset !== 'BTC' && btcMacroChop && !btcImpulseDir) {
+      console.log(`[Cloud Auto-Pilot] Skipping ${sig.asset} ${dir}: BTC 1H Chop Shield active.`);
+      continue;
+    }
     if (sig.asset !== 'BTC' && btcMacroStrong && btcMacroDir && btcMacroDir !== 'UNCLEAR') {
       const expectedDir = btcMacroDir === 'BULLISH' ? 'LONG' : 'SHORT';
       if (dir !== expectedDir) continue;

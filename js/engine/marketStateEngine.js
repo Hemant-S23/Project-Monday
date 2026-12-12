@@ -237,28 +237,20 @@ export function validateLiveTickForExecution(stateMap, asset, rawPrice, timestam
 }
 
 /**
- * Computes institutional risk-synchronized position sizing so `riskUSD` matches true Stop-Loss distance,
- * caps exposure strictly inside configured `marginUSD * leverage`, and minimizes excessive notional fees.
+ * Honors user-configured `marginUSD * leverage` sizing while syncing `actualRiskUSD`
+ * to exact Stop-Loss distance so 1R matches true SL risk and Margin Locked matches user config.
  */
 export function computeRiskSyncedSizing({ marginUSD = 20, leverage = 20, entryPrice, stopLossPrice, accountBalance = 2000 }) {
   const entry = Number(entryPrice) || 0;
   const sl = Number(stopLossPrice) || 0;
   const lev = Math.max(1, Number(leverage) || 20);
-  const maxMargin = Math.max(5, Number(marginUSD) || 20);
+  const configuredMargin = Math.max(5, Number(marginUSD) || 20);
   const bal = Math.max(50, Number(accountBalance) || 2000);
-  if (entry <= 0) return { posSize: 0, notional: 0, marginUsed: maxMargin, actualRiskUSD: maxMargin };
+  const effectiveMargin = Math.max(5, Math.min(configuredMargin, bal));
+  if (entry <= 0) return { posSize: 0, notional: 0, marginUsed: effectiveMargin, actualRiskUSD: effectiveMargin };
 
-  const maxNotional = +(maxMargin * lev).toFixed(2);
+  const desiredNotional = +(effectiveMargin * lev).toFixed(2);
   const slDist = sl > 0 ? Math.abs(entry - sl) : 0;
-
-  let desiredNotional = maxNotional;
-  if (slDist > 0) {
-    // True account risk budget: bounded to 1.5% of account equity and never exceeding configured margin cap
-    const riskBudgetUSD = Math.max(5, +(Math.min(maxMargin, bal * 0.015)).toFixed(2));
-    const rawPosByRisk = riskBudgetUSD / slDist;
-    const riskNotional = rawPosByRisk * entry;
-    desiredNotional = Math.min(maxNotional, Math.max(50, riskNotional));
-  }
 
   const rawPos = desiredNotional / entry;
   const posSize = entry >= 1000

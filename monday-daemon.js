@@ -1042,6 +1042,8 @@ class MondayAutoPilotDaemon {
 
       const meta = {
         strategyName: trade.strategy || '20x Isolated HTF-Trend Pullback',
+        leverage: Number(trade.leverage) || 20,
+        marginUSD: Number(trade.marginUSD) || null,
         signalId: trade.signalId || null,
         initialStopLoss: trade.initialStopLoss || trade.stopLoss || null,
         breakEvenLocked: !!trade.breakEvenLocked,

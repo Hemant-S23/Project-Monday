@@ -758,6 +758,13 @@ class App {
             : 0;
           const initMarkP = liveInsertP > 0 ? liveInsertP : entryP;
 
+          let insertMeta = {};
+          if (trade.strategy && typeof trade.strategy === 'string' && trade.strategy.startsWith('{')) {
+            try { insertMeta = JSON.parse(trade.strategy); } catch (e) {}
+          }
+          const insertLev = Number(insertMeta.leverage) || this.getAutoPilotSettings()?.leverage || 20;
+          const insertMargin = Number(insertMeta.marginUSD) || (notional > 0 ? +(notional / insertLev).toFixed(2) : Number(trade.risk_usd || 20));
+
           const newPos = {
             id: trade.id,
             market: trade.market || 'Crypto',
@@ -770,8 +777,8 @@ class App {
             riskUSD: Number(trade.risk_usd || 20),
             rewardUSD: Number(trade.reward_usd || 60),
             rrRatio: Number(trade.rr_ratio || 3.0),
-            leverage: 20,
-            marginUSD: Number(trade.risk_usd || 20),
+            leverage: insertLev,
+            marginUSD: insertMargin,
             notionalUSD: notional,
             entryFeeUSD: entryFee,
             estExitFeeUSD: entryFee,
@@ -1089,7 +1096,7 @@ class App {
           rewardUSD: Number(ct.reward_usd || 60),
           rrRatio: Number(ct.rr_ratio || 2.0),
           leverage: cloudLev,
-          marginUSD: Number(ct.risk_usd || 20),
+          marginUSD: Number(openMeta.marginUSD) || (notional > 0 ? +(notional / cloudLev).toFixed(2) : Number(ct.risk_usd || 20)),
           liquidationPrice: cloudLiq,
           notionalUSD: notional,
           entryFeeUSD: entryFee,
@@ -1193,6 +1200,10 @@ class App {
             : (result === 'BREAKEVEN' ? 'BREAKEVEN_LOCK' : 'STOP_LOSS')
         );
 
+        const closedNotional = Number(ct.entry_price || 0) * Number(ct.position_size || 0);
+        const closedLev = Number(parsedMeta.leverage) || 20;
+        const closedMargin = Number(parsedMeta.marginUSD) || (closedNotional > 0 ? +(closedNotional / closedLev).toFixed(2) : safeRisk);
+
         const tradeObj = {
           id: ct.id,
           signalId: parsedMeta.signalId || null,
@@ -1204,7 +1215,7 @@ class App {
           target: Number(ct.target_price),
           positionSize: Number(ct.position_size || 0),
           riskUSD: safeRisk,
-          marginUSD: safeRisk,
+          marginUSD: closedMargin,
           rewardUSD: Number(ct.reward_usd || 60),
           rrRatio: Number(ct.rr_ratio || 2.0),
           status: 'CLOSED',
@@ -2956,6 +2967,8 @@ class App {
 
     const meta = {
       strategyName: trade.strategy || '20x Isolated HTF-Trend Pullback',
+      leverage: Number(trade.leverage) || 20,
+      marginUSD: Number(trade.marginUSD) || null,
       signalId: trade.signalId || null,
       initialStopLoss: trade.initialStopLoss || trade.stopLoss || null,
       breakEvenLocked: !!trade.breakEvenLocked,

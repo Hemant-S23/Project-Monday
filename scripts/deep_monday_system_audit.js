@@ -474,7 +474,7 @@ await check('7.3 CryptoAdapter REST refreshCandles never overwrites live WS Mark
 // ---------------------------------------------------------------------------
 // 8. Risk-Synced Sizing, +1.4R Breakeven Breathing Room, Daily Drawdown & News Shield
 // ---------------------------------------------------------------------------
-await check('8.1 computeRiskSyncedSizing keeps SL loss matched to 1R and prevents oversized fee bleed', () => {
+await check('8.1 computeRiskSyncedSizing honors configured marginUSD * leverage & syncs SL loss to 1R', () => {
   const res = computeRiskSyncedSizing({
     marginUSD: 100,
     leverage: 20,
@@ -482,9 +482,9 @@ await check('8.1 computeRiskSyncedSizing keeps SL loss matched to 1R and prevent
     stopLossPrice: 98, // 2.0% SL
     accountBalance: 2000
   });
-  assert.ok(res.notional <= 2000, 'Notional must stay inside max Margin * Leverage cap');
-  assert.equal(res.notional, 1500, 'On 2.0% SL and 1.5% ($30) account budget, notional scales down to $1,500 saving 25% fees');
-  assert.equal(res.actualRiskUSD, 30, 'riskUSD must match true SL loss ($30)');
+  assert.equal(res.notional, 2000, 'Notional must honor user configured $100 Margin * 20x Leverage');
+  assert.equal(res.marginUsed, 100, 'marginUsed must match configured $100 Fixed Margin Per Trade');
+  assert.equal(res.actualRiskUSD, 40, 'riskUSD must match true SL loss ($40 at 2.0% SL on $2,000 notional)');
 });
 
 await check('8.2 +1.60R/+0.40R BE Lock gives winners breathing room & computeDailyDrawdownStatus halts red churn', () => {
@@ -747,6 +747,10 @@ await check('9.6 Cloud parity, safe reset JWT, honest zero-state Passbook & Mark
   const uiSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/ui/terminalUI.js'), 'utf8');
   assert.equal(uiSrc.includes('cumulativeTimeline = [0, 45, 120'), false, 'Empty Passbook must not display fabricated positive curve');
   assert.equal(uiSrc.includes('isCircuitBreaker'), false, 'Passbook renderer must not reference undefined isCircuitBreaker');
+
+  const htmlSrc = fs.readFileSync(path.join(ROOT_DIR, 'terminal.html'), 'utf8');
+  assert.equal(htmlSrc.includes('Capped at 2 Crypto Concurrent'), false, 'Outdated Capped-at-2 dropdown text must be removed');
+  assert.equal(htmlSrc.includes('Auto-Pilot Execution (Max 2)'), false, 'Outdated Max 2 popover label must be removed');
   assert.ok(uiSrc.includes("document.getElementById('settings_risk_per_trade')"), 'settings_risk_per_trade dropdown must be wired to margin settings');
 
   const sandboxSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/landing/sandbox.js'), 'utf8');

@@ -487,7 +487,7 @@ async function main() {
     const tradeId = `TRD-${userId.slice(0, 6)}-${now.toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`;
     const totalRealized = closedTrades.reduce((s, t) => s + (Number(t.pnl_usd) || 0), 0);
     const liveBal = Math.max(200, 2000 + totalRealized);
-    const { notional, posSize, actualRiskUSD } = computeRiskSyncedSizing({
+    const { notional, posSize, marginUsed, actualRiskUSD } = computeRiskSyncedSizing({
       marginUSD: settings.marginUSD,
       leverage: settings.leverage,
       entryPrice: entry,
@@ -501,6 +501,8 @@ async function main() {
 
     const tradeMeta = {
       strategyName: '20x Isolated HTF-Trend Pullback (24/7 Cloud)',
+      leverage: settings.leverage,
+      marginUSD: marginUsed,
       signalId: sig.id,
       initialStopLoss: sl,
       breakEvenLocked: false,

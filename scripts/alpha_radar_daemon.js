@@ -8,7 +8,7 @@
 import { StrategyEngine } from '../js/engine/strategyEngine.js';
 import { NewsContextEngine } from '../js/engine/newsContextEngine.js';
 import { formatLevelPrice, isStablecoinAsset, MAX_CONCURRENT_SIGNALS } from '../js/engine/signalEngine.js';
-import { toEpochMs, computeBtcImpulseDirection, evaluateBreakevenPromotion, isStrongBtcMacro } from '../js/engine/marketStateEngine.js';
+import { toEpochMs, computeBtcImpulseDirection, computeBtcRegime, evaluateBreakevenPromotion, isStrongBtcMacro } from '../js/engine/marketStateEngine.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im56dm5qZm9ndnd2Z2pnYnFxc3h5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE2Mjc2NTAsImV4cCI6MjEwNzIwMzY1MH0._1SPrzenFcZOB7pM0FsO0Nc82DUmTJP74LWGZp6b7wU';
@@ -125,12 +125,17 @@ async function runDaemon() {
   let btcMacroStrong = false;
   let btcMacroChop = false;
   let btcImpulseDir = null;
+  let btcStrongBull = false;
+  let btcStrongBear = false;
   if (btc1HCandles && btc1HCandles.length >= 20) {
     const btcHtf = strategyEngine.calculateHTFTrend(btc1HCandles);
     btcMacroDirection = btcHtf.direction;
     btcMacroStrong = isStrongBtcMacro(btcHtf);
     btcMacroChop = !!(btcHtf.isChop || (btcHtf.adx !== null && btcHtf.adx < 18));
     btcImpulseDir = computeBtcImpulseDirection(btc1HCandles);
+    const btcRegime = computeBtcRegime(btc1HCandles, btcHtf.adx);
+    btcStrongBull = btcRegime.strongBull;
+    btcStrongBear = btcRegime.strongBear;
   }
 
   const updatedSignals = [];
@@ -201,14 +206,56 @@ async function runDaemon() {
             console.log(`[FILL] ${asset} ${sig.direction} Limit Order filled cleanly at ~$${entryP}!`);
           }
         }
-        // Check Active order SL / TP / +1.0R Breakeven Lock / 6h Zombie Expiration
+        // Check Active order SL / TP / +1.50R Breakeven Lock / 6h Zombie Expiration chronologically since filledAtMs
         else if (sig.status === 'SIGNAL_ACTIVE') {
-          const filledAtMs = Number(meta.filledAt) || new Date(sig.created_at).getTime();
-          const slHit = isLong ? (candleLow <= slP) : (candleHigh >= slP);
-          const tpHit = isLong ? (candleHigh >= tpP) : (candleLow <= tpP);
+          const filledAtMs = toEpochMs(meta.filledAt || sigIssuedAt, sigIssuedAt);
+          const candlesSinceFill = c5M.filter(c => toEpochMs(c.time) >= filledAtMs);
+          const activeEvalCandles = candlesSinceFill.length > 0 ? candlesSinceFill : [c5M[c5M.length - 1]];
 
-          if (slHit) {
-            if (meta.breakEvenLocked) {
+          let resolvedOutcome = null;
+          let bePromoted = false;
+          for (const c of activeEvalCandles) {
+            const cHigh = Math.max(Number(c.high), currentPrice === c.close ? currentPrice : Number(c.high));
+            const cLow = Math.min(Number(c.low), currentPrice === c.close ? currentPrice : Number(c.low));
+            const slHit = isLong ? (cLow <= slP) : (cHigh >= slP);
+            const tpHit = isLong ? (cHigh >= tpP) : (cLow <= tpP);
+            if (slHit) {
+              resolvedOutcome = meta.breakEvenLocked ? 'BE' : 'SL';
+              break;
+            }
+            if (tpHit) {
+              resolvedOutcome = 'TP';
+              break;
+            }
+            if (!meta.breakEvenLocked && initRiskDist > 0 && entryP > 0) {
+              const beEval = evaluateBreakevenPromotion({
+                entryPrice: entryP,
+                initialStopLoss: initSl,
+                currentStopLoss: slP,
+                targetPrice: tpP,
+                direction: sig.direction,
+                highOrPrice: isLong ? cHigh : cLow
+              });
+              if (beEval.promoted) {
+                meta.initialStopLoss = initSl;
+                meta.breakEvenLocked = true;
+                slP = beEval.level;
+                sig.stop_loss = beEval.level;
+                bePromoted = true;
+              }
+            }
+          }
+
+          if (!resolvedOutcome && currentPrice > 0) {
+            if (isLong ? (currentPrice <= slP) : (currentPrice >= slP)) {
+              resolvedOutcome = meta.breakEvenLocked ? 'BE' : 'SL';
+            } else if (isLong ? (currentPrice >= tpP) : (currentPrice <= tpP)) {
+              resolvedOutcome = 'TP';
+            }
+          }
+
+          if (resolvedOutcome === 'BE' || resolvedOutcome === 'SL') {
+            if (resolvedOutcome === 'BE') {
               sig.status = 'SIGNAL_BE_HIT';
               sig.result = 'BREAKEVEN';
               sig.r_multiple = 0.4;
@@ -223,7 +270,7 @@ async function runDaemon() {
             meta.closedAt = now;
             sig.strategy = JSON.stringify(meta);
             updatedSignals.push(sig);
-          } else if (tpHit) {
+          } else if (resolvedOutcome === 'TP') {
             sig.status = 'SIGNAL_TP_HIT';
             sig.result = 'WIN';
             sig.r_multiple = Number(sig.rr_ratio) || 2.0;
@@ -232,7 +279,7 @@ async function runDaemon() {
             sig.strategy = JSON.stringify(meta);
             updatedSignals.push(sig);
             console.log(`[TARGET HIT] ${asset} ${sig.direction} hit target (+${sig.r_multiple}R)!`);
-          } else if ((now - filledAtMs) > (6 * 60 * 60 * 1000)) {
+          } else if (!meta.tradeId && (now - filledAtMs) > (6 * 60 * 60 * 1000)) {
             sig.status = 'SIGNAL_EXPIRED';
             sig.closed_at = new Date(now).toISOString();
             meta.closedAt = now;
@@ -240,23 +287,10 @@ async function runDaemon() {
             sig.strategy = JSON.stringify(meta);
             updatedSignals.push(sig);
             console.log(`[EXPIRED] ${asset} ${sig.direction} archived after 6h chop.`);
-          } else if (!meta.breakEvenLocked && initRiskDist > 0 && entryP > 0) {
-            const beEval = evaluateBreakevenPromotion({
-              entryPrice: entryP,
-              initialStopLoss: initSl,
-              currentStopLoss: slP,
-              targetPrice: tpP,
-              direction: sig.direction,
-              highOrPrice: isLong ? candleHigh : candleLow
-            });
-            if (beEval.promoted) {
-              meta.initialStopLoss = initSl;
-              meta.breakEvenLocked = true;
-              sig.stop_loss = beEval.level;
-              sig.strategy = JSON.stringify(meta);
-              updatedSignals.push(sig);
-              console.log(`[BE LOCKED] ${asset} ${sig.direction} reached +1.60R — SL protected (+0.40R) at $${beEval.level}.`);
-            }
+          } else if (bePromoted) {
+            sig.strategy = JSON.stringify(meta);
+            updatedSignals.push(sig);
+            console.log(`[BE LOCKED] ${asset} ${sig.direction} reached +1.50R — SL protected (+0.40R) at $${slP}.`);
           }
         }
       }
@@ -298,7 +332,7 @@ async function runDaemon() {
         currentPrice,
         '$',
         'ETH',
-        { userStandards, eventRisk, btcMacroDirection, btcMacroStrong, btcMacroChop, btcImpulseDir }
+        { userStandards, eventRisk, btcMacroDirection, btcMacroStrong, btcMacroChop, btcImpulseDir, btcStrongBull, btcStrongBear }
       );
 
       // 🔒 STRICT INSTITUTIONAL GATE: Require CONFIRMED state + configured confluence + realistic structural RR
@@ -322,6 +356,7 @@ async function runDaemon() {
           const sigId = `SIG-${asset}-${now}`;
           const validityMinutes = 45;
           const meta = {
+            setupType: evalResult.setupType || null,
             confluenceScore: evalResult.confluenceScore || 80,
             confluenceGrade: evalResult.confluenceGrade || 'GRADE A',
             rationale: Array.isArray(evalResult.reasoning) && evalResult.reasoning.length > 0

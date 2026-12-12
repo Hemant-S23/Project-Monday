@@ -166,6 +166,65 @@ export class SignalEngine {
     }
   }
 
+  formatCloudSignal(ct) {
+    if (!ct || !ct.asset) return null;
+    let meta = {};
+    if (ct.strategy) {
+      try { meta = typeof ct.strategy === 'string' ? JSON.parse(ct.strategy) : ct.strategy; } catch (e) {}
+    }
+    const rawStatus = (ct.status || '').replace('SIGNAL_', '').trim();
+    let status = rawStatus || (ct.result === 'WIN' ? 'TP_HIT' : (ct.result === 'BREAKEVEN' ? 'BE_HIT' : (ct.result === 'LOSS' ? 'SL_HIT' : 'ACTIVE')));
+    const rrNum = Number(ct.rr_ratio) || 2.0;
+    let realizedR = 0;
+
+    if (status === 'TP_HIT' || status === 'BE_HIT' || status === 'SL_HIT') {
+      const outcome = classifyClosedSignalOutcome({
+        exitReason: meta.exitReason || (status === 'BE_HIT' ? 'BREAKEVEN_LOCK' : (status === 'SL_HIT' ? 'STOP_LOSS' : '')),
+        result: ct.result || (status === 'TP_HIT' ? 'WIN' : (status === 'BE_HIT' ? 'BREAKEVEN' : 'LOSS')),
+        rMultiple: ct.r_multiple,
+        pnlUSD: ct.pnl_usd || 0,
+        breakEvenLocked: !!meta.breakEvenLocked,
+        riskReward: rrNum,
+        tradeId: meta.tradeId || null
+      });
+      status = outcome.status;
+      realizedR = outcome.realizedR;
+    }
+
+    const entryP = formatLevelPrice(ct.entry_price, ct.asset);
+    const slP = formatLevelPrice(ct.stop_loss, ct.asset);
+    const tpP = formatLevelPrice(ct.target_price, ct.asset);
+
+    return {
+      id: ct.id,
+      tradeId: meta.tradeId || null,
+      setupType: meta.setupType || null,
+      asset: ct.asset,
+      direction: ct.direction,
+      orderType: 'LIMIT',
+      entryPrice: entryP,
+      stopLossPrice: slP,
+      initialStopLoss: meta.initialStopLoss ? formatLevelPrice(meta.initialStopLoss, ct.asset) : slP,
+      takeProfitPrice: tpP,
+      riskReward: rrNum,
+      confluenceScore: meta.confluenceScore || 85,
+      confluenceGrade: meta.confluenceGrade || 'GRADE A',
+      rationale: Array.isArray(meta.rationale) && meta.rationale.length > 0
+        ? meta.rationale
+        : ['1H HTF Directional Confluence', 'Institutional Order Flow'],
+      currencySymbol: meta.currencySymbol || '$',
+      issuedAt: meta.issuedAt || (ct.created_at ? new Date(ct.created_at).getTime() : Date.now()),
+      validityMinutes: meta.validityMinutes || 45,
+      expiresAt: meta.expiresAt || (Date.now() + 2700000),
+      status,
+      breakEvenLocked: !!meta.breakEvenLocked,
+      inPortfolio: false,
+      filledAt: meta.filledAt || null,
+      closedAt: ct.closed_at ? new Date(ct.closed_at).getTime() : meta.closedAt || null,
+      realizedR
+    };
+  }
+
   /**
    * Cross-Browser Cloud Reconciler:
    * Merges authoritative signals from Supabase Cloud into local Alpha Radar desk
@@ -249,11 +308,13 @@ export class SignalEngine {
 
       if (existingIndex >= 0) {
         const existing = this.signals[existingIndex];
-        // Cloud-First Authority: Always mirror canonical cloud state, breakeven lock, and realized R
-        if (existing.status !== status || existing.stopLossPrice !== slP || !!existing.breakEvenLocked !== !!meta.breakEvenLocked || existing.realizedR !== realizedR) {
+        // Cloud-First Authority: Always mirror canonical cloud state, tradeId, setupType, breakeven lock, and realized R
+        if (existing.status !== status || existing.stopLossPrice !== slP || !!existing.breakEvenLocked !== !!meta.breakEvenLocked || existing.realizedR !== realizedR || (meta.tradeId && existing.tradeId !== meta.tradeId) || (meta.setupType && !existing.setupType)) {
           existing.status = status;
           existing.stopLossPrice = slP;
           existing.breakEvenLocked = !!meta.breakEvenLocked;
+          if (meta.tradeId) existing.tradeId = meta.tradeId;
+          if (meta.setupType) existing.setupType = meta.setupType;
           existing.closedAt = ct.closed_at ? new Date(ct.closed_at).getTime() : (meta.closedAt || existing.closedAt || Date.now());
           existing.realizedR = realizedR;
           hasChanged = true;
@@ -262,11 +323,13 @@ export class SignalEngine {
         const newSig = {
           id: ct.id,
           tradeId: meta.tradeId || null,
+          setupType: meta.setupType || null,
           asset: ct.asset,
           direction: ct.direction,
           orderType: 'LIMIT',
           entryPrice: entryP,
           stopLossPrice: slP,
+          initialStopLoss: meta.initialStopLoss ? formatLevelPrice(meta.initialStopLoss, ct.asset) : slP,
           takeProfitPrice: tpP,
           riskReward: rrNum,
           confluenceScore: meta.confluenceScore || 85,
@@ -342,12 +405,12 @@ export class SignalEngine {
       }
     }
 
-    // 3. Cooldown Gate: Prevent rapid re-triggering on same asset (15-minute cooldown since last closed signal)
-    const recentClosed = this.signals.find(s => 
-      s.asset === asset && 
-      (s.status === 'SL_HIT' || s.status === 'TP_HIT' || s.status === 'INVALIDATED') &&
-      s.closedAt && (Date.now() - s.closedAt < 15 * 60 * 1000)
-    );
+    // 3. Cooldown Gate: 90m after SL/Invalidation to avoid choppy churn; 30m after TP/BE
+    const recentClosed = this.signals.find(s => {
+      if (s.asset !== asset || !['SL_HIT', 'TP_HIT', 'BE_HIT', 'INVALIDATED'].includes(s.status) || !s.closedAt) return false;
+      const cooldownMs = (s.status === 'SL_HIT' || s.status === 'INVALIDATED') ? (90 * 60 * 1000) : (30 * 60 * 1000);
+      return (Date.now() - s.closedAt) < cooldownMs;
+    });
     if (recentClosed) {
       return null;
     }
@@ -444,6 +507,7 @@ export class SignalEngine {
       id: `SIG-${asset}-${now}`,
       asset,
       direction,
+      setupType: strategyResult.setupType || null,
       orderType: 'LIMIT',
       entryPrice,
       stopLossPrice,
@@ -739,9 +803,9 @@ export class SignalEngine {
         // Strictly inspect candles started AT or AFTER signal issuance (zero pre-issue phantom fills)
         const relevantCandles = candles.filter(c => c.time >= startTime);
 
-        // 6-hour Zombie Signal Expiration: prevent stuck chop signals from holding forever
+        // 6-hour Zombie Signal Expiration: prevent stuck chop signals from holding forever (never expire linked open trades)
         const activeStart = sig.filledAt || sig.issuedAt || 0;
-        if (sig.status === 'ACTIVE' && !sig.inPortfolio && activeStart > 0 && (now - activeStart) > 6 * 60 * 60 * 1000) {
+        if (sig.status === 'ACTIVE' && !sig.inPortfolio && !sig.tradeId && activeStart > 0 && (now - activeStart) > 6 * 60 * 60 * 1000) {
           sig.status = 'EXPIRED';
           sig.closedAt = now;
           sig.invalidatedReason = '6h structural window elapsed cleanly.';
@@ -750,7 +814,8 @@ export class SignalEngine {
           return;
         }
 
-        const initRiskDist = Math.abs(Number(sig.entryPrice || 0) - Number(sig.stopLossPrice || 0));
+        const initSl = Number(sig.initialStopLoss || sig.stopLossPrice || 0);
+        const initRiskDist = initSl > 0 ? Math.abs(Number(sig.entryPrice || 0) - initSl) : 0;
 
         for (const candle of relevantCandles) {
           // If still PENDING, check if candle touched limit entry
@@ -770,7 +835,7 @@ export class SignalEngine {
               if (slHit) {
                 if (sig.breakEvenLocked) {
                   sig.status = 'BE_HIT';
-                  sig.realizedR = 0.1;
+                  sig.realizedR = 0.4;
                 } else {
                   sig.status = 'SL_HIT';
                   sig.realizedR = -1.0;

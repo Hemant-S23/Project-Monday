@@ -11,7 +11,7 @@ import { ChartManager } from './ui/chartManager.js';
 import { TerminalUI } from './ui/terminalUI.js';
 import { AuthManager } from './auth/authManager.js';
 import { SignalEngine, classifyClosedSignalOutcome, isStablecoinAsset } from './engine/signalEngine.js';
-import { toEpochMs, computeRiskSyncedSizing, computeDailyDrawdownStatus, evaluateBtcCascadeShock, computeBtcImpulseDirection, getEffectiveMaxTrades, canOpenCorrelatedPosition, evaluateLiveEntryFillGuard, isStrongBtcMacro } from './engine/marketStateEngine.js';
+import { toEpochMs, computeRiskSyncedSizing, computeDailyDrawdownStatus, evaluateBtcCascadeShock, computeBtcImpulseDirection, computeBtcRegime, getEffectiveMaxTrades, canOpenCorrelatedPosition, evaluateLiveEntryFillGuard, isStrongBtcMacro } from './engine/marketStateEngine.js';
 
 /**
  * Main Application Orchestrator
@@ -1616,6 +1616,8 @@ class App {
     let btcMacroStrong = false;
     let btcMacroChop = false;
     let btcImpulseDir = null;
+    let btcStrongBull = false;
+    let btcStrongBear = false;
     if (targetAsset !== 'BTC') {
       const btcCachedEval = this.strategyEngine?.lastEvaluations?.get('BTC');
       if (btcCachedEval?.htfTrend) {
@@ -1631,8 +1633,11 @@ class App {
         if (btc1H && btc1H.length >= 14) {
           btcImpulseDir = computeBtcImpulseDirection(btc1H);
           this._btcImpulseDir = btcImpulseDir;
-          if (!btcMacroDirection && btc1H.length >= 20) {
-            const btcHtf = this.strategyEngine.calculateHTFTrend(btc1H);
+          const btcHtf = btc1H.length >= 20 ? this.strategyEngine.calculateHTFTrend(btc1H) : null;
+          const btcRegime = computeBtcRegime(btc1H, btcHtf?.adx);
+          btcStrongBull = btcRegime.strongBull;
+          btcStrongBear = btcRegime.strongBear;
+          if (!btcMacroDirection && btcHtf) {
             btcMacroDirection = btcHtf.direction;
             btcMacroStrong = isStrongBtcMacro(btcHtf);
             btcMacroChop = !!(btcHtf.isChop || (btcHtf.adx !== null && btcHtf.adx < 18));
@@ -1646,6 +1651,9 @@ class App {
       // Cache BTC macro regime when BTC itself is evaluated
       try {
         const btcHtfSelf = this.strategyEngine.calculateHTFTrend(candles1H);
+        const btcRegimeSelf = computeBtcRegime(candles1H, btcHtfSelf.adx);
+        btcStrongBull = btcRegimeSelf.strongBull;
+        btcStrongBear = btcRegimeSelf.strongBear;
         this._btcMacroStrong = isStrongBtcMacro(btcHtfSelf);
         this._btcMacroChop = !!(btcHtfSelf.isChop || (btcHtfSelf.adx !== null && btcHtfSelf.adx < 18));
         this._btcImpulseDir = computeBtcImpulseDirection(candles1H);
@@ -1662,7 +1670,7 @@ class App {
       currentPrice,
       currencySymbol,
       relatedAsset,
-      { sentiment, fundingData, eventRisk, userStandards: settings, btcMacroDirection, btcMacroStrong, btcMacroChop, btcImpulseDir }
+      { sentiment, fundingData, eventRisk, userStandards: settings, btcMacroDirection, btcMacroStrong, btcMacroChop, btcImpulseDir, btcStrongBull, btcStrongBear }
     );
 
     const isSynthetic = typeof adapter.isAssetSynthetic === 'function' ? adapter.isAssetSynthetic(targetAsset) : false;
@@ -2322,8 +2330,8 @@ class App {
       } catch (e) {}
     }
 
-    // Block filling altcoin signals when BTC is in dead chop (ADX < 18 / ER < 0.22) without directional impulse
-    if (signal.asset !== 'BTC' && this._btcMacroChop && !this._btcImpulseDir) {
+    // Block filling altcoin breakout signals when BTC is in dead chop (ADX < 18 / ER < 0.22); allow SWEEP extremes
+    if (signal.asset !== 'BTC' && this._btcMacroChop && !this._btcImpulseDir && signal.setupType !== 'SWEEP') {
       console.warn(`[Auto-Pilot Fill] Blocked ${signal.asset} ${sigDir}: BTC 1H Chop Shield active.`);
       return;
     }
@@ -2997,6 +3005,7 @@ class App {
   formatSignalPayload(signal, activeUserId) {
     const issuedAtTime = signal.issuedAt ? Number(signal.issuedAt) : Date.now();
     const meta = {
+      setupType: signal.setupType || null,
       confluenceScore: signal.confluenceScore || 85,
       confluenceGrade: signal.confluenceGrade || 'GRADE A',
       rationale: signal.rationale || ['1H HTF Directional Confluence', 'Institutional Order Flow'],
@@ -3006,6 +3015,7 @@ class App {
       expiresAt: signal.expiresAt || (issuedAtTime + 2700000),
       filledAt: signal.filledAt || null,
       closedAt: signal.closedAt || null,
+      initialStopLoss: signal.initialStopLoss || signal.stopLossPrice || null,
       breakEvenLocked: !!signal.breakEvenLocked,
       tradeId: signal.tradeId || null,
       invalidatedReason: signal.invalidatedReason || null

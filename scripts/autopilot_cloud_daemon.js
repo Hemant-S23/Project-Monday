@@ -426,8 +426,8 @@ async function main() {
     if (sigMeta.tradeId || sigMeta.breakEvenLocked) continue;
 
     const dir = (sig.direction || 'LONG').toUpperCase();
-    // Block altcoin setups when BTC is in dead chop (ADX < 18 / ER < 0.22) or fighting strong BTC macro
-    if (sig.asset !== 'BTC' && btcMacroChop && !btcImpulseDir) {
+    // Block altcoin breakout setups when BTC is in dead chop (ADX < 18 / ER < 0.22); permit SWEEP extremes
+    if (sig.asset !== 'BTC' && btcMacroChop && !btcImpulseDir && sigMeta.setupType !== 'SWEEP') {
       console.log(`[Cloud Auto-Pilot] Skipping ${sig.asset} ${dir}: BTC 1H Chop Shield active.`);
       continue;
     }

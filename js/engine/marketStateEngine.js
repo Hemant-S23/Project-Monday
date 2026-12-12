@@ -377,6 +377,33 @@ export function computeBtcImpulseDirection(btc1HCandles) {
 }
 
 /**
+ * Classifies active 1H BTC trend regimes (strongBull / strongBear) using EMA12/26,
+ * 6-hour directional impulse, and ADX so counter-BTC falling knives / tops are blocked.
+ */
+export function computeBtcRegime(btc1HCandles, adxVal = null) {
+  if (!Array.isArray(btc1HCandles) || btc1HCandles.length < 14) {
+    return { strongBull: false, strongBear: false, chg6h: 0 };
+  }
+  const closes = btc1HCandles.map(c => Number(c.close) || 0);
+  const calcEma = (vals, p) => {
+    const k = 2 / (p + 1);
+    let e = vals[0];
+    for (let i = 1; i < vals.length; i++) e = vals[i] * k + e * (1 - k);
+    return e;
+  };
+  const ema12 = calcEma(closes, 12);
+  const ema26 = calcEma(closes, 26);
+  const latest = closes[closes.length - 1];
+  const ref6h = Number(btc1HCandles[Math.max(0, btc1HCandles.length - 7)]?.open || closes[0]);
+  const chg6h = ref6h > 0 ? +(((latest - ref6h) / ref6h) * 100).toFixed(2) : 0;
+  const adx = Number(adxVal) || 0;
+
+  const strongBull = (ema12 > ema26 && latest > ema26 && (adx >= 22 || chg6h >= 1.5)) || chg6h >= 2.5;
+  const strongBear = (ema12 < ema26 && latest < ema26 && (adx >= 22 || chg6h <= -1.5)) || chg6h <= -2.5;
+  return { strongBull, strongBear, chg6h };
+}
+
+/**
  * Caps correlated live basket exposure (max 2 concurrent crypto positions by default unless test override >= 900).
  */
 export function getEffectiveMaxTrades(configuredMax = 2, basketCap = 2) {
@@ -387,7 +414,7 @@ export function getEffectiveMaxTrades(configuredMax = 2, basketCap = 2) {
 
 /**
  * Evaluates whether a trade or signal qualifies for Profit-Protect Breakeven promotion.
- * Waits until +1.60R (80% of a 1:2 move) and locks +0.40R (min +0.40%), eliminating $3 premature scratches.
+ * Waits until +1.50R (75% of a 1:2 move) and locks +0.40R (min +0.40%), rescuing stalling runners without choking winners.
  */
 export function evaluateBreakevenPromotion({
   entryPrice,
@@ -396,7 +423,7 @@ export function evaluateBreakevenPromotion({
   targetPrice = 0,
   direction = 'LONG',
   highOrPrice,
-  triggerR = 1.6,
+  triggerR = 1.5,
   lockR = 0.4,
   minLockPct = 0.004
 } = {}) {

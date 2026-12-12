@@ -816,4 +816,58 @@ await check('9.7 BTC Chop Shield, Efficiency Ratio filter, >=1.60% ATR SL, 8-dec
   assert.ok(radarSrc.includes('90 * 60 * 1000'), 'alpha_radar_daemon must enforce 90m post-SL cooldown');
 });
 
+await check('9.8 RegimeHybrid Sweep+Breakout playbooks, +1.50R BE, tradeId lock & chronological daemon parity', async () => {
+  const se = new StrategyEngine();
+  const baseMs = Date.parse('2026-12-10T00:00:00.000Z');
+
+  // 1. Construct oversold 48h liquidity sweep low + 5M bullish hammer reclaim -> must CONFIRM SWEEP LONG
+  const dump1H = Array.from({ length: 50 }, (_, i) => {
+    const p = i < 40 ? (100 - i * 0.25) : (90 - (i - 40) * 0.55);
+    return { time: baseMs + i * 3600_000, open: p + 0.3, high: p + 0.6, low: p - 0.5, close: p, volume: 2000 };
+  });
+  const sweep5M = Array.from({ length: 24 }, (_, i) => {
+    if (i === 22) {
+      // Closed displacement hammer: lower wick >= 35%, close > open
+      return { time: baseMs + i * 300_000, open: 84.3, high: 84.7, low: 83.4, close: 84.6, volume: 4000 };
+    }
+    if (i === 23) {
+      return { time: baseMs + i * 300_000, open: 84.6, high: 84.9, low: 84.5, close: 84.85, volume: 4000 };
+    }
+    return { time: baseMs + i * 300_000, open: 85.0, high: 85.3, low: 84.6, close: 84.8, volume: 1500 };
+  });
+  const sweepRes = se.evaluate('ETH', dump1H, sweep5M, sweep5M, 84.85, '$', 'BTC', {
+    btcStrongBull: false,
+    btcStrongBear: false
+  });
+  assert.equal(sweepRes.state, 'CONFIRMED', `Clean 48h sweep reclaim must confirm (got ${sweepRes.state}: ${sweepRes.missingConditions?.[0]})`);
+  assert.equal(sweepRes.setupType, 'SWEEP');
+  assert.equal(sweepRes.direction, 'LONG');
+
+  // 2. Same sweep must be BLOCKED when BTC is in strong bearish breakdown (no knife catching!)
+  const blockedSweep = se.evaluate('ETH', dump1H, sweep5M, sweep5M, 84.85, '$', 'BTC', {
+    btcStrongBull: false,
+    btcStrongBear: true
+  });
+  assert.notEqual(blockedSweep.state, 'CONFIRMED', 'Altcoin LONG sweep must be blocked when BTC is in strongBear dump');
+
+  // 3. +1.50R BE check: +1.52R promotes, +1.45R does not
+  const be152 = evaluateBreakevenPromotion({
+    entryPrice: 100, initialStopLoss: 98, currentStopLoss: 98, targetPrice: 104, direction: 'LONG', highOrPrice: 103.05
+  });
+  assert.equal(be152.promoted, true, 'BE must lock at +1.50R (+1.52R tested)');
+  assert.equal(be152.level, 100.8);
+
+  // 4. Verify signalEngine tradeId protection & initSl safety, monday-daemon BE, alpha_radar chronological loop
+  const sigSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/engine/signalEngine.js'), 'utf8');
+  assert.ok(sigSrc.includes('!sig.inPortfolio && !sig.tradeId'), 'Linked open-trade signals must never be expired');
+  assert.ok(sigSrc.includes('const initSl = Number(sig.initialStopLoss || sig.stopLossPrice || 0);'), 'auditDowntimeSignals must define initSl');
+  assert.ok(sigSrc.includes('sig.realizedR = 0.4;'), 'BE_HIT realizedR must equal 0.4R');
+
+  const daemonSrc = fs.readFileSync(path.join(ROOT_DIR, 'monday-daemon.js'), 'utf8');
+  assert.ok(daemonSrc.includes('RADAR +1.50R BE LOCKED'), 'monday-daemon must promote BE on SIGNAL_ACTIVE setups');
+
+  const radarSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts/alpha_radar_daemon.js'), 'utf8');
+  assert.ok(radarSrc.includes('candlesSinceFill') && radarSrc.includes('!meta.tradeId'), 'alpha_radar_daemon must evaluate filled candles chronologically and preserve tradeId links');
+});
+
 console.log(`\n=== AUDIT SUMMARY: ${passed} checks passed ===`);

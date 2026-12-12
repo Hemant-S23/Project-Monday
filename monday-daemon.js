@@ -59,7 +59,7 @@ import { StrategyEngine } from './js/engine/strategyEngine.js';
 import { NewsContextEngine } from './js/engine/newsContextEngine.js';
 import { PaperTrader } from './js/paperTrading/paperTrader.js';
 import { DerivativesEngine } from './js/engine/derivativesEngine.js';
-import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution, computeRiskSyncedSizing, computeDailyDrawdownStatus, computeBtcImpulseDirection, getEffectiveMaxTrades, evaluateBreakevenPromotion, canOpenCorrelatedPosition, evaluateLiveEntryFillGuard, isStrongBtcMacro } from './js/engine/marketStateEngine.js';
+import { toEpochMs, applyLiveTickToCandles, normalizeCandle, resolveFillWithinCandle, assertPriceWithinCandle, validateLiveTickForExecution, computeRiskSyncedSizing, computeDailyDrawdownStatus, computeBtcImpulseDirection, computeBtcRegime, getEffectiveMaxTrades, evaluateBreakevenPromotion, canOpenCorrelatedPosition, evaluateLiveEntryFillGuard, isStrongBtcMacro } from './js/engine/marketStateEngine.js';
 
 // Supabase Configuration
 const SUPABASE_URL = 'https://nzvnjfogvwvgjgbqqsxy.supabase.co';
@@ -324,6 +324,28 @@ class MondayAutoPilotDaemon {
           this.log(`⏰ [RADAR LIMIT EXPIRED] ${sig.asset} ${sig.direction} Limit Order expired.`, 'WARN');
         }
       } else if (sig.status === 'SIGNAL_ACTIVE') {
+        let slP = Number(sig.stop_loss);
+        const initSl = Number(meta.initialStopLoss || slP);
+        if (!meta.breakEvenLocked && initSl > 0 && entryP > 0) {
+          const beEval = evaluateBreakevenPromotion({
+            entryPrice: entryP,
+            initialStopLoss: initSl,
+            currentStopLoss: slP,
+            targetPrice: tpP,
+            direction: sig.direction,
+            highOrPrice: currentPrice
+          });
+          if (beEval.promoted) {
+            meta.initialStopLoss = initSl;
+            meta.breakEvenLocked = true;
+            slP = beEval.level;
+            sig.stop_loss = beEval.level;
+            sig.strategy = JSON.stringify(meta);
+            updated.push(sig);
+            this.log(`🛡️ [RADAR +1.50R BE LOCKED] ${sig.asset} ${sig.direction} SL moved to $${beEval.level} (+0.40R).`, 'INFO');
+          }
+        }
+
         const tpHit = isLong ? (currentPrice >= tpP) : (currentPrice <= tpP);
         const slHit = isLong ? (currentPrice <= slP) : (currentPrice >= slP);
 
@@ -705,6 +727,8 @@ class MondayAutoPilotDaemon {
       let btcMacroStrong = false;
       let btcMacroChop = false;
       let btcImpulseDir = null;
+      let btcStrongBull = false;
+      let btcStrongBear = false;
       if (asset !== 'BTC') {
         const btc1H = this.candleCache['BTC_3600'] || await this.fetchCandles('BTC', 3600);
         if (btc1H && btc1H.length >= 14) {
@@ -714,6 +738,9 @@ class MondayAutoPilotDaemon {
             btcMacroDirection = btcHtf.direction;
             btcMacroStrong = isStrongBtcMacro(btcHtf);
             btcMacroChop = !!(btcHtf.isChop || (btcHtf.adx !== null && btcHtf.adx < 18));
+            const btcRegime = computeBtcRegime(btc1H, btcHtf.adx);
+            btcStrongBull = btcRegime.strongBull;
+            btcStrongBear = btcRegime.strongBear;
           }
         }
       }
@@ -726,7 +753,7 @@ class MondayAutoPilotDaemon {
         currentPrice,
         '$',
         relatedAsset,
-        { userStandards: settings, btcMacroDirection, btcMacroStrong, btcMacroChop, btcImpulseDir }
+        { userStandards: settings, btcMacroDirection, btcMacroStrong, btcMacroChop, btcImpulseDir, btcStrongBull, btcStrongBear }
       );
 
       // Event Risk Shield
@@ -753,15 +780,27 @@ class MondayAutoPilotDaemon {
       if (exhExp && Date.now() < exhExp) return;
 
       // Dynamic execution eligibility matching user configured confluence and minRR
-      if (isConfirmed && score >= settings.minConfluence && rr >= settings.minRR) {
+      if (isConfirmed && score >= settings.minConfluence && rr >= settings.minRR && strategyResult.levels.isRealisticTarget !== false) {
         // 🔒 ALPHA RADAR INSTITUTIONAL BLUEPRINT SWEEP (24/7 Autonomy)
-        // When confirmed Grade A confluence forms, issue limit blueprint to Cloud Radar
-        const hasActiveRadar = this.activeRadarSignals.some(s => s.asset === asset && (s.status === 'SIGNAL_PENDING' || s.status === 'SIGNAL_ACTIVE'));
+        // Check both local activeRadarSignals and cloud Supabase rows so duplicate signals never fire
+        let hasActiveRadar = this.activeRadarSignals.some(s => s.asset === asset && (s.status === 'SIGNAL_PENDING' || s.status === 'SIGNAL_ACTIVE'));
+        if (!hasActiveRadar) {
+          try {
+            const dupRes = await fetch(`${SUPABASE_URL}/rest/v1/paper_trades?asset=eq.${encodeURIComponent(asset)}&status=in.(SIGNAL_PENDING,SIGNAL_ACTIVE)&select=id&limit=1`, {
+              headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}` }
+            });
+            if (dupRes.ok) {
+              const dupRows = await dupRes.json();
+              if (Array.isArray(dupRows) && dupRows.length > 0) hasActiveRadar = true;
+            }
+          } catch (e) {}
+        }
         if (!hasActiveRadar) {
           const now = Date.now();
           const sigId = `SIG-${asset}-${now}`;
           const validityMinutes = 45;
           const meta = {
+            setupType: strategyResult.setupType || null,
             confluenceScore: score,
             confluenceGrade: strategyResult.confluenceGrade || 'GRADE A',
             rationale: Array.isArray(strategyResult.reasoning) && strategyResult.reasoning.length > 0

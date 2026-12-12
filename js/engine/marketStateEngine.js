@@ -404,12 +404,10 @@ export function computeBtcRegime(btc1HCandles, adxVal = null) {
 }
 
 /**
- * Caps correlated live basket exposure (max 2 concurrent crypto positions by default unless test override >= 900).
+ * Honors the user's configured max concurrent trades setting without any hidden cap overrides.
  */
-export function getEffectiveMaxTrades(configuredMax = 2, basketCap = 2) {
-  const n = Math.max(1, parseInt(configuredMax, 10) || 2);
-  if (n >= 900) return n;
-  return Math.min(n, basketCap);
+export function getEffectiveMaxTrades(configuredMax = 2) {
+  return Math.max(1, parseInt(configuredMax, 10) || 2);
 }
 
 /**
@@ -459,35 +457,18 @@ export function evaluateBreakevenPromotion({
 }
 
 /**
- * Prevents stacking correlated same-direction crypto positions (which turns a single BTC dip into -3R loss).
- * Permits at most 1 same-direction trade in choppy/neutral BTC regimes, and max 2 when BTC macro trend is strong.
+ * Guards against exceeding the user's configured max concurrent positions or duplicating an already-open asset.
  */
 export function canOpenCorrelatedPosition(openPositions = [], proposedAsset, proposedDirection = 'LONG', options = {}) {
   const list = Array.isArray(openPositions) ? openPositions : [];
-  const dir = String(proposedDirection || 'LONG').toUpperCase();
   const configuredMax = options.configuredMax ?? 2;
-  const basketCap = options.basketCap ?? 2;
-  const effectiveMax = getEffectiveMaxTrades(configuredMax, basketCap);
+  const effectiveMax = getEffectiveMaxTrades(configuredMax);
 
   if (effectiveMax < 900 && list.length >= effectiveMax) {
     return { allowed: false, reason: 'MAX_BASKET_REACHED', effectiveMax };
   }
   if (proposedAsset && list.some(p => p && p.asset === proposedAsset)) {
     return { allowed: false, reason: 'ASSET_ALREADY_OPEN', effectiveMax };
-  }
-
-  if (effectiveMax < 900) {
-    const sameDirLimit = options.btcMacroStrong ? Math.min(2, effectiveMax) : 1;
-    const sameDirCount = list.filter(p => p && String(p.direction || 'LONG').toUpperCase() === dir).length;
-    if (sameDirCount >= sameDirLimit) {
-      return {
-        allowed: false,
-        reason: 'CORRELATED_BETA_LOCK',
-        sameDirCount,
-        sameDirLimit,
-        effectiveMax
-      };
-    }
   }
 
   return { allowed: true, reason: null, effectiveMax };

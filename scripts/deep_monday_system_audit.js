@@ -622,8 +622,8 @@ await check('9.1 StrategyEngine enforces >=1.15% structural SL floor, >=2.2% tar
   assert.equal(bearRes.state, 'WAIT', 'Counter-BTC-impulse altcoin SHORT must be blocked as WAIT');
 });
 
-await check('9.2 Max-2 basket cap, 6-trade/-2.0R daily cap & shared +1.60R BE sync across daemons', () => {
-  assert.equal(getEffectiveMaxTrades(10), 2, 'Excessive 10-slot correlated basket must cap at 2 by default');
+await check('9.2 User-configured maxTrades honored, 6-trade/-2.0R daily cap & shared +1.50R BE sync across daemons', () => {
+  assert.equal(getEffectiveMaxTrades(10), 10, 'User-configured 10-trade limit must be strictly honored');
   assert.equal(getEffectiveMaxTrades(1), 1, 'Smaller user preference (1) must be preserved');
 
   const nowMs = Date.parse('2026-12-07T08:00:00.000Z');
@@ -700,23 +700,22 @@ await check('9.4 Live fill guard tolerates realistic 1-tick bounce on 1:2 signal
   assert.equal(chaseReject.allowed, false, 'Late chased fill with decayed RR must be blocked');
 });
 
-await check('9.5 Correlation beta lock, zero premature STRUCTURAL_INVALIDATION & strict HTF/RSI gating', () => {
-  // Neutral BTC regime: allow 1st LONG, block 2nd correlated LONG, permit opposing SHORT
+await check('9.5 User max-trade limit + duplicate-asset lock, zero premature STRUCTURAL_INVALIDATION & strict HTF gating', () => {
   const openLong = [{ asset: 'ICP', direction: 'LONG' }];
   assert.equal(
-    canOpenCorrelatedPosition(openLong, 'ADA', 'LONG', { configuredMax: 10, btcMacroStrong: false }).allowed,
-    false,
-    '2nd correlated LONG in neutral BTC must be blocked'
-  );
-  assert.equal(
-    canOpenCorrelatedPosition(openLong, 'ADA', 'LONG', { configuredMax: 10, btcMacroStrong: true }).allowed,
+    canOpenCorrelatedPosition(openLong, 'ADA', 'LONG', { configuredMax: 10 }).allowed,
     true,
-    'Strong BTC macro regime may hold max 2 aligned positions'
+    'User configured maxTrades=10 must allow opening 2nd trade without hidden correlation cap'
   );
   assert.equal(
-    canOpenCorrelatedPosition([...openLong, { asset: 'ADA', direction: 'LONG' }], 'PEPE', 'LONG', { configuredMax: 10, btcMacroStrong: true }).allowed,
+    canOpenCorrelatedPosition(openLong, 'ICP', 'LONG', { configuredMax: 10 }).allowed,
     false,
-    '3rd correlated LONG must ALWAYS be blocked'
+    'Duplicate same-asset entry must still be blocked'
+  );
+  assert.equal(
+    canOpenCorrelatedPosition([...openLong, { asset: 'ADA', direction: 'LONG' }], 'PEPE', 'LONG', { configuredMax: 2 }).allowed,
+    false,
+    'Entry exceeding user configured maxTrades=2 must be blocked'
   );
 
   // Premature STRUCTURAL_INVALIDATION chop-out must be removed from browser threat audit
@@ -741,11 +740,13 @@ await check('9.6 Cloud parity, safe reset JWT, honest zero-state Passbook & Mark
 
   const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/app.js'), 'utf8');
   assert.equal(appSrc.includes('newOpenPositions.length >= maxAllowed'), false, 'Cloud hydration must not delete valid open positions');
-  assert.ok(appSrc.includes('getEffectiveMaxTrades(settings.maxTrades, 2)'), 'Cloud boot signal loop must cap at 2');
+  assert.ok(appSrc.includes('getEffectiveMaxTrades(settings.maxTrades)'), 'Cloud boot signal loop must honor user maxTrades');
+  assert.equal(appSrc.includes('basketCap: 2'), false, 'Hardcoded basketCap=2 override must be completely removed');
   assert.equal(appSrc.includes("'Authorization': `Bearer ${cfg.anonKey}`"), false, 'resetAccount cloud PATCH must use user JWT token');
 
   const uiSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/ui/terminalUI.js'), 'utf8');
   assert.equal(uiSrc.includes('cumulativeTimeline = [0, 45, 120'), false, 'Empty Passbook must not display fabricated positive curve');
+  assert.equal(uiSrc.includes('isCircuitBreaker'), false, 'Passbook renderer must not reference undefined isCircuitBreaker');
   assert.ok(uiSrc.includes("document.getElementById('settings_risk_per_trade')"), 'settings_risk_per_trade dropdown must be wired to margin settings');
 
   const sandboxSrc = fs.readFileSync(path.join(ROOT_DIR, 'js/landing/sandbox.js'), 'utf8');

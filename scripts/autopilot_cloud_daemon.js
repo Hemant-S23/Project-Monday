@@ -386,7 +386,7 @@ async function main() {
     return;
   }
 
-  const effectiveMaxTrades = getEffectiveMaxTrades(settings.maxTrades, 2);
+  const effectiveMaxTrades = getEffectiveMaxTrades(settings.maxTrades);
   if (stillOpen.length >= effectiveMaxTrades) {
     console.log(`[Cloud Auto-Pilot] Max ${effectiveMaxTrades} trades open (${stillOpen.length}). No new entries.`);
     return;
@@ -437,14 +437,9 @@ async function main() {
     }
 
     const corrCheck = canOpenCorrelatedPosition(stillOpen, sig.asset, dir, {
-      configuredMax: settings.maxTrades,
-      basketCap: 2,
-      btcMacroStrong
+      configuredMax: settings.maxTrades
     });
     if (!corrCheck.allowed) {
-      if (corrCheck.reason === 'CORRELATED_BETA_LOCK') {
-        console.log(`[Cloud Auto-Pilot] Skipping ${sig.asset} ${dir}: Correlation Beta Lock (${corrCheck.sameDirCount}/${corrCheck.sameDirLimit} same-direction open).`);
-      }
       continue;
     }
 

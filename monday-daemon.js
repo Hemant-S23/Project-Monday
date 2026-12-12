@@ -380,8 +380,7 @@ class MondayAutoPilotDaemon {
           // verify that live price is still healthy between SL and TP, and execute the desk position!
           const settings = this.getAutoPilotSettings();
           const corrCheck = canOpenCorrelatedPosition(this.paperTrader.openPositions, sig.asset, sig.direction, {
-            configuredMax: settings.maxTrades,
-            basketCap: 2
+            configuredMax: settings.maxTrades
           });
           if (corrCheck.allowed && this.autoPilotEnabled !== false && settings.autoPilotEnabled !== false) {
             const fillGuard = evaluateLiveEntryFillGuard({
@@ -849,9 +848,7 @@ class MondayAutoPilotDaemon {
 
       const dir = strategyResult.direction || 'LONG';
       const corrCheck = canOpenCorrelatedPosition(this.paperTrader.openPositions, asset, dir, {
-        configuredMax: settings.maxTrades,
-        basketCap: 2,
-        btcMacroStrong: !!(strategyResult?.externalTelemetry?.btcMacroStrong)
+        configuredMax: settings.maxTrades
       });
       if (!corrCheck.allowed) return;
 
@@ -893,8 +890,7 @@ class MondayAutoPilotDaemon {
 
     const dir = sig.direction || 'LONG';
     const corrCheck = canOpenCorrelatedPosition(this.paperTrader.openPositions, sig.asset, dir, {
-      configuredMax: settings.maxTrades,
-      basketCap: 2
+      configuredMax: settings.maxTrades
     });
     if (!corrCheck.allowed) {
       this.log(`[Auto-Pilot Signal Fill] Blocked ${sig.asset} ${dir}: ${corrCheck.reason}`, 'INFO');

@@ -1321,7 +1321,7 @@ class App {
         // ⚡ Immediate Auto-Pilot Execution for Active Tradeable Signals
         if (this.autoPilotEnabled) {
           const settings = this.getAutoPilotSettings();
-          const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 2);
+          const effectiveMax = getEffectiveMaxTrades(settings.maxTrades);
           const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 6);
           const adapter = this.getActiveAdapter();
 
@@ -2005,7 +2005,7 @@ class App {
 
     try {
       const settings = this.getAutoPilotSettings();
-      const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 2);
+      const effectiveMax = getEffectiveMaxTrades(settings.maxTrades);
       const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 6);
       if (dailyGuard.paused && settings.maxTrades < 900) {
         console.log(`[Auto-Pilot Shield] ${dailyGuard.reason} — pausing new entries until next IST session.`);
@@ -2307,7 +2307,7 @@ class App {
   async _executeAutoPilotSignalFill(signal) {
     if (!signal || !this.autoPilotEnabled) return;
     const settings = this.getAutoPilotSettings();
-    const effectiveMax = getEffectiveMaxTrades(settings.maxTrades, 2);
+    const effectiveMax = getEffectiveMaxTrades(settings.maxTrades);
     const dailyGuard = computeDailyDrawdownStatus(this.paperTrader.trades, Date.now(), -2.0, 6);
     if (dailyGuard.paused && settings.maxTrades < 900) {
       console.log(`[Auto-Pilot Fill] Paused: ${dailyGuard.reason}`);
@@ -2336,11 +2336,9 @@ class App {
       return;
     }
 
-    // 1 & 2. Basket Cap, Asset Lock & Correlation Beta Guard
+    // 1 & 2. Basket Cap & Asset Lock
     const corrCheck = canOpenCorrelatedPosition(this.paperTrader.openPositions, signal.asset, sigDir, {
-      configuredMax: settings.maxTrades,
-      basketCap: 2,
-      btcMacroStrong: !!this._btcMacroStrong
+      configuredMax: settings.maxTrades
     });
     if (!corrCheck.allowed) {
       console.warn(`[Auto-Pilot Fill] Blocked ${signal.asset} ${sigDir}: ${corrCheck.reason}`);
@@ -2510,34 +2508,29 @@ class App {
       return;
     }
 
-    // 1. Basket Cap & Correlated Beta Guard (max 2 concurrent positions; max 1 same-direction unless strong BTC trend)
+    // 1. User-Configured Max Trades & Asset Guard
     const corrCheck = canOpenCorrelatedPosition(openPositions, asset, direction, {
-      configuredMax: settings.maxTrades,
-      basketCap: 2,
-      btcMacroStrong: !!(strategyResult?.externalTelemetry?.btcMacroStrong)
+      configuredMax: settings.maxTrades
     });
     if (!corrCheck.allowed && corrCheck.reason !== 'ASSET_ALREADY_OPEN') {
-      const skipMsg = corrCheck.reason === 'CORRELATED_BETA_LOCK'
-        ? `Correlation Beta Lock: already holding ${corrCheck.sameDirCount} ${direction} position. Stacking correlated crypto exposure blocked.`
-        : `Auto-Pilot currently holds ${currentOpenCount} active open positions (${openPositions.map(p => p.asset).join(', ')}).`;
+      const skipMsg = `Auto-Pilot currently holds ${currentOpenCount} active open positions (${openPositions.map(p => p.asset).join(', ')}).`;
       this.ui.appendAutonomousDecisionCard({
         action: 'SKIPPED',
         asset,
         direction,
         openCount: currentOpenCount,
         maxTrades: corrCheck.effectiveMax,
-        skipReason: corrCheck.reason === 'CORRELATED_BETA_LOCK' ? `Correlated ${direction} Exposure Blocked` : `Max ${corrCheck.effectiveMax} Concurrent Trades Limit Reached`,
+        skipReason: `Max ${corrCheck.effectiveMax} Concurrent Trades Limit Reached`,
         skipExplanation: skipMsg
       });
       return;
     }
 
-    // 🔒 1.5. HARD HTF TREND DIRECTIONAL GATE — Permanent Fix
-    // If 1H trend is BEARISH → only SHORT allowed. LONG = absolute block.
-    // If 1H trend is BULLISH → only LONG allowed. SHORT = absolute block.
+    // 🔒 1.5. HARD HTF TREND DIRECTIONAL GATE (Bypassed for confirmed Sweep / Expansion Breakout playbooks)
+    const isConfirmedPlaybook = strategyResult.state === 'CONFIRMED' && (strategyResult.setupType === 'SWEEP' || strategyResult.setupType === 'BREAKOUT');
     const htfDirection = strategyResult.htfTrend?.direction || 'UNCLEAR';
     const allowedDirection = htfDirection === 'BULLISH' ? 'LONG' : (htfDirection === 'BEARISH' ? 'SHORT' : null);
-    if (!allowedDirection || direction !== allowedDirection) {
+    if (!isConfirmedPlaybook && (!allowedDirection || direction !== allowedDirection)) {
       const trendLabel = htfDirection === 'BULLISH' ? '📈 Bullish' : htfDirection === 'BEARISH' ? '📉 Bearish' : '↔️ Sideways/Unclear';
       console.warn(`[HTF Gate] BLOCKED ${asset} ${direction}: 1H trend is ${htfDirection}. Only ${allowedDirection || 'WAIT'} entries allowed.`);
       this.ui.appendAutonomousDecisionCard({

@@ -5569,7 +5569,7 @@ export class TerminalUI {
                 <span>• Holding Duration</span>
                 <span class="val text-cyan">${durationFormatted ? `⏱️ ${durationFormatted}` : 'Intraday Settlement'}</span>
               </div>
-              ${(trade.savedRiskR > 0 || isCircuitBreaker) ? `
+              ${(trade.savedRiskR > 0 || isGenericCircuit) ? `
               <div class="receipt-line saved-risk-line">
                 <span>🛡️ Capital Preserved (vs Full -1.0R Stop Loss)</span>
                 <span class="val text-cyan">+${(trade.savedRiskR || 0.60).toFixed(2)}R Saved (~${this.formatMoney(trade.savedRiskUSD || (trade.riskUSD ? Math.max(0, trade.riskUSD - Math.abs(netPnl)) : 12))})</span>

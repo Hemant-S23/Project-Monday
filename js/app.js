@@ -1691,7 +1691,7 @@ class App {
     };
 
     // Feed strategy evaluation to Alpha Signals Engine (Auto-Pilot setup unification across genuine market assets)
-    if (!options.skipSignalFeed && this.signalEngine && !isSynthetic && (assetVolume === undefined || assetVolume > 10000 )) {
+    if (!options.skipSignalFeed && this.signalEngine && !isSynthetic && (assetVolume === undefined || assetVolume === 0 || assetVolume > 10000)) {
       this.signalEngine.processStrategyResult(targetAsset, evalData);
     }
 
@@ -2064,7 +2064,7 @@ class App {
                 }
               }
 
-              const evalData = await this.evaluateAsset(asset, { skipSignalFeed: true });
+              const evalData = await this.evaluateAsset(asset);
               if (!evalData || !evalData.strategyResult) return null;
 
               const { strategyResult } = evalData;

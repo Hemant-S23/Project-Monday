@@ -4,6 +4,11 @@ on:
   schedule:
     # Run every 5 minutes, 24/7
     - cron: '*/5 * * * *'
+  push:
+    paths:
+      - 'js/engine/**'
+      - 'scripts/alpha_radar_daemon.js'
+      - '.github/workflows/alpha_radar_daemon.yml'
   workflow_dispatch:
     # Allows manual execution on demand from GitHub Actions tab
 

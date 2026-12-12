@@ -48,9 +48,14 @@ export class StrategyEngine {
     const hi48 = Math.max(...h48.map(c => Number(c.high) || currentPrice));
     const pos48 = hi48 > lo48 ? +(((currentPrice - lo48) / (hi48 - lo48)) * 100).toFixed(1) : 50;
 
-    const prior12 = targetCandles1H.length >= 14 ? targetCandles1H.slice(-13, -1) : targetCandles1H.slice(0, -1);
-    const h12 = prior12.length > 0 ? Math.max(...prior12.map(c => Number(c.high) || currentPrice)) : currentPrice;
-    const l12 = prior12.length > 0 ? Math.min(...prior12.map(c => Number(c.low) || currentPrice)) : currentPrice;
+    const h24 = targetCandles1H.slice(-24);
+    const lo24 = Math.min(...h24.map(c => Number(c.low) || currentPrice));
+    const hi24 = Math.max(...h24.map(c => Number(c.high) || currentPrice));
+    const pos24 = hi24 > lo24 ? +(((currentPrice - lo24) / (hi24 - lo24)) * 100).toFixed(1) : 50;
+
+    const prior6 = targetCandles1H.length >= 8 ? targetCandles1H.slice(-7, -1) : targetCandles1H.slice(0, -1);
+    const h6 = prior6.length > 0 ? Math.max(...prior6.map(c => Number(c.high) || currentPrice)) : currentPrice;
+    const l6 = prior6.length > 0 ? Math.min(...prior6.map(c => Number(c.low) || currentPrice)) : currentPrice;
     const er = Number(htfTrend.efficiencyRatio) || 0;
 
     const btcMacroDir = externalTelemetry?.btcMacroDirection;
@@ -67,10 +72,10 @@ export class StrategyEngine {
     const isShieldEnforced = standards.eventShieldEnabled !== false;
 
     const sweep = this._evaluateLiquiditySweep({
-      targetAsset, targetCandles5M, currentPrice, atr1H, pos48, rsi1H, btcStrongBull, btcStrongBear
+      targetAsset, targetCandles5M, currentPrice, atr1H, pos24, rsi1H, btcStrongBull, btcStrongBear
     });
     const breakout = !sweep ? this._evaluateExpansionBreakout({
-      targetAsset, targetCandles1H, currentPrice, atr1H, pos48, rsi1H, er, h12, l12,
+      targetAsset, targetCandles1H, currentPrice, atr1H, pos48, rsi1H, er, h6, l6,
       btcMacroChop, btcImpulseDir, btcStrongBull, btcStrongBear
     }) : null;
 
@@ -176,23 +181,23 @@ export class StrategyEngine {
     );
 
     if (targetAsset !== 'BTC' && btcMacroChop && !btcImpulseDir) {
-      missingConditions.push('BTC Chop Shield: BTC 1H market is range-bound without impulse; breakouts paused (awaiting 48h sweep extreme).');
-    } else if (htfTrend.isChop && er < 0.40) {
-      missingConditions.push(`1H Sideways Chop (ADX: ${htfTrend.adx ?? '--'}, ER: ${er}). Awaiting ER >= 0.40 expansion or 48h extreme sweep (${pos48}% range).`);
+      missingConditions.push('BTC Chop Shield: BTC 1H market is range-bound without impulse; breakouts paused (awaiting 24h sweep extreme).');
+    } else if (htfTrend.isChop && er < 0.36) {
+      missingConditions.push(`1H Sideways Chop (ADX: ${htfTrend.adx ?? '--'}, ER: ${er}). Awaiting ER >= 0.36 expansion or 24h extreme sweep (${pos24}% range).`);
     } else {
-      missingConditions.push(`Awaiting 48h Liquidity Sweep (Pos: ${pos48}%, 1H RSI: ${rsi1H}) or clean 12H Expansion Break (${formatPriceSmart(l12, currencySymbol)} – ${formatPriceSmart(h12, currencySymbol)} with ER >= 0.40, current ER: ${er}).`);
+      missingConditions.push(`Awaiting 24h Liquidity Sweep (Pos: ${pos24}%, 1H RSI: ${rsi1H}) or clean 6H Expansion Break (${formatPriceSmart(l6, currencySymbol)} – ${formatPriceSmart(h6, currencySymbol)} with ER >= 0.36, current ER: ${er}).`);
     }
 
-    if (pos48 <= 22 || pos48 >= 78) {
-      reasoning.push(`Price near 48H range extreme (${pos48}%) — monitoring 5M rejection wick for Liquidity Sweep Reversal.`);
-    } else if (er >= 0.35) {
-      reasoning.push(`Directional Efficiency building (ER: ${er}) — monitoring 12H structure break.`);
+    if (pos24 <= 24 || pos24 >= 76) {
+      reasoning.push(`Price near 24H range extreme (${pos24}%) — monitoring 5M rejection wick for Liquidity Sweep Reversal.`);
+    } else if (er >= 0.32) {
+      reasoning.push(`Directional Efficiency building (ER: ${er}) — monitoring 6H structure break.`);
     }
 
     const blockedByBtcChop = targetAsset !== 'BTC' && btcMacroChop && !btcImpulseDir;
     const activeBtcBias = btcMacroStrong ? btcMacroDir : btcImpulseDir;
     const blockedByBtcBias = targetAsset !== 'BTC' && activeBtcBias && activeBtcBias !== 'UNCLEAR' && htfTrend.direction !== activeBtcBias;
-    const isDeveloping = !blockedByBtcChop && !blockedByBtcBias && (pos48 <= 20 || pos48 >= 80 || er >= 0.38);
+    const isDeveloping = !blockedByBtcChop && !blockedByBtcBias && (pos24 <= 22 || pos24 >= 78 || er >= 0.34);
     const result = {
       state: isDeveloping ? 'DEVELOPING' : 'WAIT',
       setupType: null,
@@ -221,7 +226,7 @@ export class StrategyEngine {
     return result;
   }
 
-  _evaluateLiquiditySweep({ targetAsset, targetCandles5M, currentPrice, atr1H, pos48, rsi1H, btcStrongBull, btcStrongBear }) {
+  _evaluateLiquiditySweep({ targetAsset, targetCandles5M, currentPrice, atr1H, pos24, rsi1H, btcStrongBull, btcStrongBear }) {
     const c1 = targetCandles5M[targetCandles5M.length - 2];
     if (!c1) return null;
     const cRange = Number(c1.high) - Number(c1.low);
@@ -233,19 +238,19 @@ export class StrategyEngine {
 
     if (
       (targetAsset === 'BTC' || !btcStrongBear) &&
-      pos48 <= 18 &&
-      rsi1H <= 36 &&
+      pos24 <= 20 &&
+      rsi1H <= 40 &&
       c1.close > c1.open &&
-      (lowerWick / cRange) >= 0.35 &&
+      (lowerWick / cRange) >= 0.25 &&
       currentPrice > c1.close
     ) {
       return {
         setupType: 'SWEEP',
         direction: 'LONG',
         slDist,
-        rsiNote: `Oversold Liquidity Reclaim (1H RSI: ${rsi1H}, 48H Pos: ${pos48}%)`,
+        rsiNote: `Oversold Liquidity Reclaim (1H RSI: ${rsi1H}, 24H Pos: ${pos24}%)`,
         reasons: [
-          `48H Liquidity Sweep at ${pos48}% range low with oversold 1H RSI (${rsi1H}).`,
+          `24H Liquidity Sweep at ${pos24}% range low with oversold 1H RSI (${rsi1H}).`,
           `5M bullish displacement candle printed ${Math.round((lowerWick / cRange) * 100)}% lower rejection wick.`
         ]
       };
@@ -253,19 +258,19 @@ export class StrategyEngine {
 
     if (
       (targetAsset === 'BTC' || !btcStrongBull) &&
-      pos48 >= 82 &&
-      rsi1H >= 64 &&
+      pos24 >= 80 &&
+      rsi1H >= 60 &&
       c1.close < c1.open &&
-      (upperWick / cRange) >= 0.35 &&
+      (upperWick / cRange) >= 0.25 &&
       currentPrice < c1.close
     ) {
       return {
         setupType: 'SWEEP',
         direction: 'SHORT',
         slDist,
-        rsiNote: `Overbought Exhaustion Sweep (1H RSI: ${rsi1H}, 48H Pos: ${pos48}%)`,
+        rsiNote: `Overbought Exhaustion Sweep (1H RSI: ${rsi1H}, 24H Pos: ${pos24}%)`,
         reasons: [
-          `48H Liquidity Sweep at ${pos48}% range high with overbought 1H RSI (${rsi1H}).`,
+          `24H Liquidity Sweep at ${pos24}% range high with overbought 1H RSI (${rsi1H}).`,
           `5M bearish rejection candle printed ${Math.round((upperWick / cRange) * 100)}% upper wick trap.`
         ]
       };
@@ -274,17 +279,17 @@ export class StrategyEngine {
     return null;
   }
 
-  _evaluateExpansionBreakout({ targetAsset, targetCandles1H, currentPrice, atr1H, pos48, rsi1H, er, h12, l12, btcMacroChop, btcImpulseDir, btcStrongBull, btcStrongBear }) {
+  _evaluateExpansionBreakout({ targetAsset, targetCandles1H, currentPrice, atr1H, pos48, rsi1H, er, h6, l6, btcMacroChop, btcImpulseDir, btcStrongBull, btcStrongBear }) {
     if (targetAsset !== 'BTC' && btcMacroChop && !btcImpulseDir) return null;
-    if (!targetCandles1H || targetCandles1H.length < 14 || er < 0.40) return null;
+    if (!targetCandles1H || targetCandles1H.length < 14 || er < 0.36) return null;
 
-    const slDist = Math.min(currentPrice * 0.035, Math.max(atr1H * 1.6, currentPrice * 0.020));
+    const slDist = Math.min(currentPrice * 0.035, Math.max(atr1H * 1.55, currentPrice * 0.019));
 
     if (
       (targetAsset === 'BTC' || !btcStrongBear) &&
-      currentPrice > h12 &&
-      rsi1H <= 65 &&
-      pos48 <= 75
+      currentPrice > h6 &&
+      rsi1H <= 66 &&
+      pos48 <= 78
     ) {
       return {
         setupType: 'BREAKOUT',
@@ -292,17 +297,17 @@ export class StrategyEngine {
         slDist,
         rsiNote: `Bullish Expansion Momentum (1H RSI: ${rsi1H}, ER: ${er})`,
         reasons: [
-          `Clean 12H structural breakout above ${formatPriceSmart(h12)} with high Efficiency Ratio (${er}).`,
-          `Non-exhausted upside room (48H Pos: ${pos48}% ≤ 75%, 1H RSI: ${rsi1H} ≤ 65).`
+          `Clean 6H structural breakout above ${formatPriceSmart(h6)} with high Efficiency Ratio (${er}).`,
+          `Non-exhausted upside room (48H Pos: ${pos48}% ≤ 78%, 1H RSI: ${rsi1H} ≤ 66).`
         ]
       };
     }
 
     if (
       (targetAsset === 'BTC' || !btcStrongBull) &&
-      currentPrice < l12 &&
-      rsi1H >= 35 &&
-      pos48 >= 25
+      currentPrice < l6 &&
+      rsi1H >= 34 &&
+      pos48 >= 22
     ) {
       return {
         setupType: 'BREAKOUT',
@@ -310,8 +315,8 @@ export class StrategyEngine {
         slDist,
         rsiNote: `Bearish Expansion Momentum (1H RSI: ${rsi1H}, ER: ${er})`,
         reasons: [
-          `Clean 12H structural breakdown below ${formatPriceSmart(l12)} with high Efficiency Ratio (${er}).`,
-          `Non-exhausted downside room (48H Pos: ${pos48}% ≥ 25%, 1H RSI: ${rsi1H} ≥ 35).`
+          `Clean 6H structural breakdown below ${formatPriceSmart(l6)} with high Efficiency Ratio (${er}).`,
+          `Non-exhausted downside room (48H Pos: ${pos48}% ≥ 22%, 1H RSI: ${rsi1H} ≥ 34).`
         ]
       };
     }
